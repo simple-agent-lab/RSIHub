@@ -371,6 +371,20 @@ RSIHub 是一个用于研究与受控实验的活跃原型。当前重点是可�
 }
 ```
 
+我们的[后续研究](https://arxiv.org/abs/2611.07624)分析了智能体演化后的可靠性、部署成本和迁移能力。
+
+```bibtex
+@misc{wang2026beneathsurfaceoverlooktalk,
+  title         = {Beneath the Surface: What We Overlook When We Talk About Agent Evolution},
+  author        = {Xiaobo Wang and Zimu Wang and Siyu Ye and Jiaqi Li and Min Tang and Jun Bai and Yuling Shi and Ruobing Wang and Jingjing Zhang and Chaofan Wang and Kai Wu and Mengnan Qi and Kai Cai and Xiaodong Gu and Qi Liu and Zilong Zheng},
+  year          = {2026},
+  eprint        = {2611.07624},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  url           = {https://arxiv.org/abs/2611.07624}
+}
+```
+
 ## 许可证
 
 RSIHub 采用 [Apache-2.0](LICENSE) 许可证。必需的署名信息见 [NOTICE](NOTICE)。
