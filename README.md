@@ -413,6 +413,20 @@ If you use RSIHub in your research, please cite our [paper](https://arxiv.org/ab
 }
 ```
 
+Our [follow-up study](https://arxiv.org/abs/2611.07624) examines the reliability, cost, and transferability of evolved agents.
+
+```bibtex
+@misc{wang2026beneathsurfaceoverlooktalk,
+  title         = {Beneath the Surface: What We Overlook When We Talk About Agent Evolution},
+  author        = {Xiaobo Wang and Zimu Wang and Siyu Ye and Jiaqi Li and Min Tang and Jun Bai and Yuling Shi and Ruobing Wang and Jingjing Zhang and Chaofan Wang and Kai Wu and Mengnan Qi and Kai Cai and Xiaodong Gu and Qi Liu and Zilong Zheng},
+  year          = {2026},
+  eprint        = {2611.07624},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  url           = {https://arxiv.org/abs/2611.07624}
+}
+```
+
 ## License
 
 RSIHub is licensed under [Apache-2.0](LICENSE). See
