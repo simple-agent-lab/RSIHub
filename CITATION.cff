@@ -1,0 +1,49 @@
+cff-version: 1.2.0
+message: If you use RSIHub, please cite the paper.
+title: RSIHub
+type: software
+license: Apache-2.0
+url: https://github.com/simple-agent-lab/RSIHub
+repository-code: https://github.com/simple-agent-lab/RSIHub
+authors: &id001
+- family-names: Wang
+  given-names: Zimu
+- family-names: Wang
+  given-names: Xiaobo
+- family-names: Ye
+  given-names: Siyu
+- family-names: Li
+  given-names: Jiaqi
+- family-names: Chen
+  given-names: Silin
+- family-names: Shi
+  given-names: Yuling
+- family-names: Wang
+  given-names: Ruobing
+- family-names: Zhang
+  given-names: Jingjing
+- family-names: Wang
+  given-names: Chaofan
+- family-names: Wu
+  given-names: Kai
+- family-names: Qi
+  given-names: Mengnan
+- family-names: Cai
+  given-names: Kai
+- family-names: Gu
+  given-names: Xiaodong
+- family-names: Zheng
+  given-names: Zilong
+preferred-citation:
+  type: article
+  title: 'RSIHub: A Composable Framework for Agent-Evolution Methods'
+  authors: *id001
+  journal: arXiv preprint arXiv:2610.32253
+  year: 2026
+  date-published: '2026-10-23'
+  doi: 10.48550/arXiv.2610.32253
+  url: https://arxiv.org/abs/2610.32253
+  notes: NeurIPS 2026 Meta-Agents Workshop
+  identifiers:
+  - type: other
+    value: arXiv:2610.32253
