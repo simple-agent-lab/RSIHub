@@ -26,6 +26,17 @@ PLUGIN_MARKETPLACE = "evolve-target"
 AUTH_MODE_ENV = "EVOLVE_CODEX_AUTH_MODE"
 AUTH_MODES = ("auto", "api", "auth_json")
 AGENT_RUN_ENV = "EVOLVE_CODEX_AGENT_RUN_ID"
+SKILL_DRAFTS_ENV = "EVOLVE_SKILL_DRAFTS_DIR"
+
+
+def _skill_drafts_instruction(drafts_dir: str) -> str:
+    return (
+        "\n\nOptional skill draft note (training rollout only): "
+        "if you discover a concise, reusable technique or debugging workflow while solving this task, "
+        f"you may optionally write a short markdown draft to `{drafts_dir}/<slug>.md` "
+        "(also available via `$EVOLVE_SKILL_DRAFTS_DIR`). "
+        "Keep drafts general (no task-specific answers or secrets) and never let drafting delay finishing the task."
+    )
 
 
 def _target_root(extra_env: object) -> Path:
@@ -112,17 +123,22 @@ class HarborAgent(Codex):
         rendered = super().render_instruction(instruction)
         budget = read_agent_time_budget(self._budget_logs_dir)
         if budget["status"] != "available":
-            return rendered + "\n\nAgent execution time limit: unavailable; do not assume an unlimited budget."
-        self._deadline_unix = time.time() + budget["limit_s"]
-        return rendered + (
-            f"\n\nAgent execution budget: {budget['limit_s']:g} seconds, including setup inside this run, "
-            "reasoning, tools, and final checks. Harbor enforces the cutoff externally. "
-            "EVOLVE_AGENT_DEADLINE_UNIX is an approximate Unix deadline measured at agent entry; "
-            "setup before the first model call consumes this same budget. "
-            "Read remaining seconds with: python3 -c 'import os,time; "
-            'print(max(0, float(os.environ["EVOLVE_AGENT_DEADLINE_UNIX"])-time.time()))\'. '
-            "This reports time, does not extend it, and is not proof the task is complete."
-        )
+            rendered = rendered + "\n\nAgent execution time limit: unavailable; do not assume an unlimited budget."
+        else:
+            self._deadline_unix = time.time() + budget["limit_s"]
+            rendered = rendered + (
+                f"\n\nAgent execution budget: {budget['limit_s']:g} seconds, including setup inside this run, "
+                "reasoning, tools, and final checks. Harbor enforces the cutoff externally. "
+                "EVOLVE_AGENT_DEADLINE_UNIX is an approximate Unix deadline measured at agent entry; "
+                "setup before the first model call consumes this same budget. "
+                "Read remaining seconds with: python3 -c 'import os,time; "
+                'print(max(0, float(os.environ["EVOLVE_AGENT_DEADLINE_UNIX"])-time.time()))\'. '
+                "This reports time, does not extend it, and is not proof the task is complete."
+            )
+        drafts_dir = (self._get_env(SKILL_DRAFTS_ENV) or "").strip()
+        if drafts_dir:
+            rendered = rendered + _skill_drafts_instruction(drafts_dir)
+        return rendered
 
     def _auth_mode(self) -> str:
         configured = (self._get_env(AUTH_MODE_ENV) or "auto").strip().lower()
@@ -215,6 +231,10 @@ class HarborAgent(Codex):
             command = f"export EVOLVE_AGENT_DEADLINE_UNIX={self._deadline_unix:.6f}; {command}"
         else:
             command = f"unset EVOLVE_AGENT_DEADLINE_UNIX; {command}"
+        drafts_dir = (self._get_env(SKILL_DRAFTS_ENV) or "").strip()
+        if drafts_dir:
+            quoted_dir = shlex.quote(drafts_dir)
+            command = f"mkdir -p {quoted_dir}; export {SKILL_DRAFTS_ENV}={quoted_dir}; {command}"
         command = f"export {AGENT_RUN_ENV}={run_id}; {command}"
         try:
             return await super().exec_as_agent(

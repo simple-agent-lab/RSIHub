@@ -29,6 +29,13 @@ RUNNER_CONFIG = Config(
         ),
         "agent_pythonpath": string(description="Additional agent Python import path."),
         "jobs_dir": string(description="Directory for Harbor job records."),
+        "editable_mutate_agent_source": string(
+            description=(
+                "Optional checkout-relative editable source directory for self-modifiable mutate agents "
+                "('auto', 'target', or a relative path such as 'operators/mutate_agent'). "
+                "Omit for fixed external CLI agents such as Codex."
+            ),
+        ),
     }
 )
 

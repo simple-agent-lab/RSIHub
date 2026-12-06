@@ -10,8 +10,8 @@ from conftest import (
     init_fixture_workspace,
     init_recipe_with_local_inputs,
     run_evolve,
-    write_identity_dataset,
     write_locked_miniswe_seed,
+    write_tb20_dataset,
 )
 from typer.testing import CliRunner
 
@@ -25,12 +25,13 @@ MINISWE_REVISION = "388da74aad620a384ab47669b17c52133e30e7c3"
     ("recipe", "managed_candidate"),
     [
         ("aevolve", False),
+        ("aevolve_miniswe", True),
         ("ahe", True),
         ("gepa", False),
+        ("gepa_miniswe", True),
         ("hill_climb", True),
         ("hyperagents", True),
-        ("hyperagents_codex_tbench_full", False),
-        ("hyperagents_tbench_full", True),
+        ("hyperagents_codex", False),
     ],
 )
 def test_init_generates_canonical_resolved_runtime(tmp_path: Path, recipe: str, managed_candidate: bool) -> None:
@@ -71,7 +72,7 @@ def _miniswe_seed(root: Path) -> Path:
 
 
 def _identity_dataset(root: Path) -> Path:
-    return write_identity_dataset(root / "tasks")
+    return write_tb20_dataset(root / "tasks")
 
 
 def _versioned_candidate_seed(path: Path, *, locked: bool) -> Path:
@@ -674,8 +675,7 @@ def test_init_binds_real_hyperagents_method_surface_and_operators(tmp_path: Path
 
     assert result.returncode == 0, result.stderr
     assert "score_child_prop" in (workspace / "operators/select.py").read_text()
-    assert "ParentEvaluationRollout" in (workspace / "operators/rollout.py").read_text()
-    assert not (workspace / "library/rollout/harbor.py").exists()
+    assert "source=library/rollout/harbor.py" in (workspace / "operators/rollout.py").read_text()
     assert "class TraceBrowser" in (workspace / "operators/analyze.py").read_text()
     assert "operator: hyperagents" in (workspace / "operators/mutate.py").read_text()
     assert "HyperAgents Self-Improvement" in (workspace / "operators/mutate.py").read_text()

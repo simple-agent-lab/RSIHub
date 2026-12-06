@@ -1,7 +1,8 @@
 # Quick Start
 
-Run one of the supported recipes against the shared, content-pinned
-Terminal-Bench 2.0 subset. The launcher requires Bash, Python 3.12+,
+Run one of the supported recipes against the pinned Terminal-Bench 2.0
+benchmark (`terminal-bench@2.0`, 89 tasks with a deterministic 50/19/20 split).
+The launcher requires Bash, Python 3.12+,
 [`uv`](https://docs.astral.sh/uv/), Git 2.25+, and a running Docker daemon.
 
 ```bash
@@ -27,9 +28,9 @@ RECIPE=ahe
 ./scripts/run_recipe_demo.sh "$RECIPE"
 ```
 
-Supported values are `aevolve`, `ahe`, `ahe_codex`, `gepa`, `hill_climb`,
-`hill_climb_codex`, `hyperagents`, `hyperagents_codex`, and
-`hyperagents_dsh` (see its
+Supported values are `aevolve`, `aevolve_miniswe`, `ahe`, `ahe_codex`, `gepa`,
+`gepa_miniswe`, `hill_climb`, `hill_climb_codex`, `hyperagents`,
+`hyperagents_codex`, and `hyperagents_dsh` (see its
 [recipe README](https://github.com/simple-agent-lab/RSIHub/blob/main/recipes/hyperagents_dsh/README.md)
 for the extra dsh SDK setup and the pre-experiment checklist: model pin / `gen/0`
 retag, expected_trials vs `tasks_per_round`, non-TTY docker-exec doctor probe,

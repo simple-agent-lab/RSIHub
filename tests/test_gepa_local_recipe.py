@@ -12,8 +12,9 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import run_evolve
+from conftest import FIXTURE_RECIPES, run_evolve
 
+GEPA_LOCAL_RECIPE = str(FIXTURE_RECIPES / "gepa-local-smoke")
 TASKS_LOCAL = Path(__file__).parent / "fixtures" / "tasks-local"
 
 
@@ -33,7 +34,7 @@ def test_eval_stub_targets_the_resolved_split(tmp_path: Path) -> None:
     members instead of a synthetic full task suite (which used to fail the
     evaluation with unexpected extra trial evidence)."""
     workspace = tmp_path / "ws"
-    result = run_evolve("init", str(workspace), "--recipe", "gepa_local", "--dataset", str(TASKS_LOCAL))
+    result = run_evolve("init", str(workspace), "--recipe-path", GEPA_LOCAL_RECIPE, "--dataset", str(TASKS_LOCAL))
     assert result.returncode == 0, result.stderr
 
     result = run_evolve("run", str(workspace), "--max-generations", "0", env={"EVAL_STUB": "1"})
@@ -50,7 +51,7 @@ def test_eval_stub_targets_the_resolved_split(tmp_path: Path) -> None:
 def test_gepa_local_full_generation_improves_champion(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
 
-    result = run_evolve("init", str(workspace), "--recipe", "gepa_local", "--dataset", str(TASKS_LOCAL))
+    result = run_evolve("init", str(workspace), "--recipe-path", GEPA_LOCAL_RECIPE, "--dataset", str(TASKS_LOCAL))
     assert result.returncode == 0, result.stderr
 
     # Real local baseline: the builtin-local-smoke seed only knows "1 + 1",

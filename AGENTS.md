@@ -38,7 +38,7 @@ Choose tests by behavior, not just by filename. Typical mappings are:
   `--run-slow` on Linux (requires libseccomp and cached uv dependencies/Python).
   It runs nine original recipes through one generation with real operators and
   evaluator scripts, a deterministic Harbor substitute, and blocked network access.
-- `gepa_local` local-Harbor generation changes: the focused recipe tests and
+- Local-Harbor generation changes: the focused recipe tests and
   `tests/test_gepa_local_recipe.py::test_gepa_local_full_generation_improves_champion`
   with `--run-slow`.
 - Packaging/release changes: build the distribution and run

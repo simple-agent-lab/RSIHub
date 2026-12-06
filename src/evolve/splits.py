@@ -127,19 +127,48 @@ def selected_dataset_identity(manifest: Mapping[str, object], members: Iterable[
     return DatasetContentIdentity(source, digest, normalized, reference, tuple(selected))
 
 
+def _terminal_bench_2_0_stub_tasks() -> list[str]:
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parent / "data" / "terminal-bench-2.0-split.json",
+        *(parent / "docs" / "data" / "terminal-bench-2.0-split.json" for parent in here.parents),
+    ]
+    for path in candidates:
+        if path.is_file():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            tasks = payload.get("tasks") if isinstance(payload, dict) else None
+            if isinstance(tasks, dict):
+                names = sorted({str(item) for split_name in SPLIT_NAMES for item in tasks.get(split_name, [])})
+                if names:
+                    return names
+    return [f"task-{index}" for index in range(100)]
+
+
 def _stub_registry_dataset_identity(dataset: str) -> DatasetContentIdentity:
     name, separator, requested_version = dataset.partition("@")
     version = requested_version if separator else "stub-v1"
-    tasks = [
-        {
-            "kind": "package",
-            "name": f"task-{index}",
-            "org": "evolve-stub",
-            "package": f"task-{index}",
-            "ref": f"sha256:{index:064x}",
-        }
-        for index in range(100)
-    ]
+    if f"{name}@{version}" == "terminal-bench@2.0":
+        tasks = [
+            {
+                "kind": "git",
+                "name": task_name,
+                "git_url": "https://github.com/laude-institute/terminal-bench-2.git",
+                "git_commit_id": f"{index:040x}",
+                "path": task_name,
+            }
+            for index, task_name in enumerate(_terminal_bench_2_0_stub_tasks())
+        ]
+    else:
+        tasks = [
+            {
+                "kind": "package",
+                "name": f"task-{index}",
+                "org": "evolve-stub",
+                "package": f"task-{index}",
+                "ref": f"sha256:{index:064x}",
+            }
+            for index in range(100)
+        ]
     task_digests = tuple((str(task["name"]), _canonical_digest(task)) for task in tasks)
     payload = {"source": "registry", "name": name, "version": version, "tasks": tasks}
     return DatasetContentIdentity(
@@ -224,12 +253,30 @@ def build_manifest(
     gate_limit: int,
     registry_client: RegistryMetadataClient | None = None,
 ) -> dict[str, Any]:
-    ratios = _ratios(split)
     seed = _integer(split.get("seed"), "evaluator.split.seed", minimum=0)
     resolved = _resolve_dataset(dataset, base_dir)
     identity = dataset_content_identity(dataset, base_dir=base_dir, client=registry_client)
     names = list(identity.members)
-    assignments = _assign(names, ratios, seed)
+    counts = None
+    if "counts" in split:
+        counts = split["counts"]
+        if (
+            not isinstance(counts, dict)
+            or set(counts) != set(SPLIT_NAMES)
+            or any(type(value) is not int or value < 0 for value in counts.values())
+            or any(name in split for name in SPLIT_NAMES)
+        ):
+            raise ValueError(
+                "evaluator.split.counts requires non-negative train, gate and sealed counts without ratios"
+            )
+        if sum(counts.values()) != len(names):
+            raise ValueError(f"split counts require {sum(counts.values())} tasks; dataset contains {len(names)}")
+        ratios = {name: count / len(names) for name, count in counts.items()}
+    else:
+        ratios = _ratios(split)
+    assignments = _assign(names, ratios, seed, counts)
+    if "membership_sha256" in split and _canonical_digest(assignments) != split["membership_sha256"]:
+        raise ValueError("dataset task names or split assignments differ from the pinned membership")
     empty = [name for name in SPLIT_NAMES if names and ratios[name] > 0 and not assignments[name]]
     if empty:
         raise ValueError(f"evaluator.dataset is too small for non-empty splits: {', '.join(empty)}")
@@ -250,6 +297,8 @@ def build_manifest(
         "resolved_reference": identity.resolved_reference,
     }
     manifest["dataset_digest"] = f"sha256:{identity.digest}"
+    if counts is not None:
+        manifest["counts"] = counts
     manifest["task_digests"] = identity.task_digest_map()
     return manifest
 
@@ -497,14 +546,17 @@ def _ratios(split: dict[str, Any]) -> dict[str, float]:
     return ratios
 
 
-def _assign(names: list[str], ratios: dict[str, float], seed: int) -> dict[str, list[str]]:
+def _assign(
+    names: list[str], ratios: dict[str, float], seed: int, counts: dict[str, int] | None = None
+) -> dict[str, list[str]]:
     ordered = sorted(names, key=lambda name: _digest(f"{seed}\0{name}"))
-    raw = {name: len(ordered) * ratios[name] for name in SPLIT_NAMES}
-    counts = {name: math.floor(raw[name]) for name in SPLIT_NAMES}
-    remainder = len(ordered) - sum(counts.values())
-    priority = sorted(SPLIT_NAMES, key=lambda name: (-(raw[name] - counts[name]), SPLIT_NAMES.index(name)))
-    for name in priority[:remainder]:
-        counts[name] += 1
+    if counts is None:
+        raw = {name: len(ordered) * ratios[name] for name in SPLIT_NAMES}
+        counts = {name: math.floor(raw[name]) for name in SPLIT_NAMES}
+        remainder = len(ordered) - sum(counts.values())
+        priority = sorted(SPLIT_NAMES, key=lambda name: (-(raw[name] - counts[name]), SPLIT_NAMES.index(name)))
+        for name in priority[:remainder]:
+            counts[name] += 1
     result: dict[str, list[str]] = {}
     offset = 0
     for name in SPLIT_NAMES:

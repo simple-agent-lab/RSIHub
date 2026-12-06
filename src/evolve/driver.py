@@ -62,7 +62,14 @@ from .git import (
     worktree_paths,
 )
 from .operators import OperatorResult, operator_timeout, run_operator
-from .population import best_row, fixed_evaluation_identity, format_genid, generation_number, valid_genid
+from .population import (
+    best_row,
+    fixed_evaluation_identity,
+    format_genid,
+    generation_number,
+    valid_genid,
+    valid_parent_rows,
+)
 from .report import materialize_best_ever
 from .splits import load_manifest, selected_task_names
 from .surface import check_paths, surface_patterns
@@ -1007,6 +1014,27 @@ def _append_lifecycle_evaluation(
     materialize_best_ever(workspace)
 
 
+def _select_candidate_tags(workspace: Path, policy: str) -> list[str]:
+    if policy not in {"best", "latest_valid"}:
+        raise ValueError(f"operators.select.config.select_source must be 'best' or 'latest_valid', got {policy!r}")
+    best = best_row(workspace)
+    best_tag = str(best.get("tag")) if best and best.get("tag") else None
+    raw_tags: list[str | None]
+    if policy == "latest_valid":
+        valid_rows = valid_parent_rows(workspace)
+        latest_valid_tag = str(valid_rows[-1].get("tag")) if valid_rows and valid_rows[-1].get("tag") else None
+        raw_tags = [latest_valid_tag, best_tag, "gen/0"]
+    else:
+        raw_tags = [best_tag, "gen/0"]
+    tags: list[str] = []
+    for tag in raw_tags:
+        if not tag or tag in tags:
+            continue
+        if tag == "gen/0" or tag_exists(workspace, tag):
+            tags.append(tag)
+    return tags or ["gen/0"]
+
+
 def _select_generation_parents(
     workspace: Path,
     exp_id: str,
@@ -1015,29 +1043,71 @@ def _select_generation_parents(
     children_per_gen: int,
     operators_config: dict[str, Any],
 ) -> dict[str, str]:
-    best = best_row(workspace)
-    select_tag = str(best.get("tag")) if best else "gen/0"
+    select_config = _operator_config_block(operators_config, "select")
+    policy = str(select_config.get("select_source") or "latest_valid")
+    candidate_tags = _select_candidate_tags(workspace, policy)
     run_dir = workspace / "runs" / f"gen-{generation}" / "select"
-    with tempfile.TemporaryDirectory(prefix=f"evolve-select-{generation}-") as tempdir:
-        checkout = Path(tempdir) / "checkout"
-        add_worktree(workspace, checkout, select_tag)
-        try:
-            result = _run_operator_guarded(
-                name="select",
-                checkout=checkout,
-                workspace=workspace,
-                exp_id=exp_id,
-                genid=str(generation),
-                parent=None,
-                run_dir=run_dir,
-                config_block=_operator_config_block(operators_config, "select"),
-                timeout_s=operator_timeout(operators_config, "select"),
-                round_number=None,
-            )
-        finally:
-            remove_worktree(workspace, checkout)
+    run_dir.mkdir(parents=True, exist_ok=True)
 
-    if result.returncode != 0:
+    result: OperatorResult | None = None
+    parents: list[str] | None = None
+    parents_error: OperatorOutputError | None = None
+    executed_tag: str | None = None
+    fallback_errors: list[dict[str, str]] = []
+
+    for attempt_index, tag in enumerate(candidate_tags):
+        stale_parents = run_dir / "parents.json"
+        if stale_parents.exists():
+            stale_parents.unlink()
+        with tempfile.TemporaryDirectory(prefix=f"evolve-select-{generation}-{attempt_index}-") as tempdir:
+            checkout = Path(tempdir) / "checkout"
+            add_worktree(workspace, checkout, tag)
+            try:
+                result = _run_operator_guarded(
+                    name="select",
+                    checkout=checkout,
+                    workspace=workspace,
+                    exp_id=exp_id,
+                    genid=str(generation),
+                    parent=None,
+                    run_dir=run_dir,
+                    config_block=select_config,
+                    timeout_s=operator_timeout(operators_config, "select"),
+                    round_number=None,
+                )
+            finally:
+                remove_worktree(workspace, checkout)
+        if result.returncode == 0:
+            parents, parents_error = _load_parents(run_dir)
+            if parents_error is None and parents:
+                executed_tag = tag
+                break
+            fallback_errors.append({"tag": tag, "reason": _operator_output_note(parents_error)})
+        else:
+            parents, parents_error = None, None
+            fallback_errors.append({"tag": tag, "reason": _operator_failure_note(result)})
+
+    select_tag = executed_tag or candidate_tags[-1]
+    (run_dir / "select-source.json").write_text(
+        json.dumps(
+            {
+                "policy": policy,
+                "candidate_tags": candidate_tags,
+                "requested_tag": candidate_tags[0],
+                "executed_tag": executed_tag,
+                "fallback_used": executed_tag is not None and executed_tag != candidate_tags[0],
+                "fallback_errors": fallback_errors,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    if executed_tag is None:
+        assert result is not None
+        note = _operator_failure_note(result) if result.returncode != 0 else _operator_output_note(parents_error)
         for genid in pending_genids:
             _append_operator_failed(
                 workspace,
@@ -1045,7 +1115,7 @@ def _select_generation_parents(
                 genid,
                 None,
                 "select",
-                note=_operator_failure_note(result),
+                note=note,
             )
             _run_terminal_record(
                 workspace,
@@ -1059,28 +1129,7 @@ def _select_generation_parents(
             )
         return {}
 
-    parents, parents_error = _load_parents(run_dir)
-    if parents_error is not None or not parents:
-        for genid in pending_genids:
-            _append_operator_failed(
-                workspace,
-                exp_id,
-                genid,
-                None,
-                "select",
-                note=_operator_output_note(parents_error),
-            )
-            _run_terminal_record(
-                workspace,
-                exp_id,
-                genid,
-                None,
-                operators_config,
-                candidate_checkout=None,
-                round_number=None,
-                operator_ref=select_tag,
-            )
-        return {}
+    assert parents is not None
 
     selected: dict[str, str] = {}
     for child_index, genid in enumerate(

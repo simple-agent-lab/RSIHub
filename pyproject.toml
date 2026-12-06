@@ -86,6 +86,7 @@ packages = ["src/evolve"]
 "seeds" = "evolve/seeds"
 "skills" = "evolve/skills"
 "containers" = "evolve/containers"
+"docs/data/terminal-bench-2.0-split.json" = "evolve/data/terminal-bench-2.0-split.json"
 "LICENSE" = "evolve/licenses/LICENSE"
 "NOTICE" = "evolve/licenses/NOTICE"
 

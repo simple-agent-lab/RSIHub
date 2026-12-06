@@ -14,7 +14,7 @@ Key facts for working with RSIHub:
   selection and configuration of operators; **evaluate** is framework-owned and
   never a selectable operator.
 - Supported recipes: `hill_climb`, `aevolve`, `ahe`, `gepa`, `hyperagents`
-  (plus `*_codex` and `gepa_local` variants in `recipes/`).
+  (with both Codex and MiniSWE variants, plus `hyperagents_dsh` in `recipes/`).
 - Each experiment is one Git repository (a workspace) created by `evolve init`.
   Evaluators, archive stamps, and the vendored framework mechanism stay outside
   the mutable surface.

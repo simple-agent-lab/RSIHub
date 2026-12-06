@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from evolve.agent import AgentCommandError
+from evolve.archive import archive_path, merged_rows
 from evolve.frozen import sdk
 from evolve.frozen.config import string
 from evolve.frozen.interfaces import MutateOperator, MutateResult, OperatorContext
@@ -25,6 +28,14 @@ CONFIG = WORKSPACE_CONFIG.extend(
         "prompt_path": string(),
         "skills_dir": string(),
         "memory_dir": string(),
+        "auto_rollback": string(
+            choices=("off", "on_regression"),
+            description="Deterministically roll back target/ to the best prior baseline before mutating on regression.",
+        ),
+        "manifest_policy": string(
+            choices=("strict", "best_effort"),
+            description="Whether a missing/malformed change manifest fails the generation ('strict') or preserves the patch ('best_effort').",
+        ),
     }
 )
 
@@ -204,7 +215,168 @@ def _read_manifest_file(checkout: Path, genid: str) -> dict[str, Any]:
     return _extract_manifest(f"{MANIFEST_START}\n{raw}\n{MANIFEST_END}", genid)
 
 
-def build_prompt(checkout: Path, observation: str, ctx: OperatorContext) -> str:
+def _read_json_dict(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _git_bytes(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False)
+
+
+def _git_repo_for_ref(checkout: Path, workspace: Path, ref: str) -> Path | None:
+    for candidate in (checkout, workspace):
+        if not candidate.exists():
+            continue
+        check = _git_bytes(candidate, "rev-parse", "--verify", f"{ref}^{{commit}}")
+        if check.returncode == 0:
+            return candidate
+    return None
+
+
+def _restore_target_from_ref(repo: Path, checkout: Path, ref: str) -> list[str]:
+    """Deterministically synchronize checkout/target/ to match git ref's target/ tree."""
+    ls_res = _git_bytes(repo, "ls-tree", "-r", "-z", ref, "--", "target")
+    if ls_res.returncode != 0:
+        raise RuntimeError(f"failed to list target/ tree from {ref}: {ls_res.stderr.decode(errors='replace')}")
+    blobs: dict[str, str] = {}
+    for entry in ls_res.stdout.split(b"\x00"):
+        if not entry:
+            continue
+        header, _, path_bytes = entry.partition(b"\t")
+        parts = header.decode("utf-8", errors="replace").split()
+        if len(parts) < 3 or not path_bytes:
+            continue
+        rel = path_bytes.decode("utf-8")
+        if rel == "target" or rel.startswith("target/"):
+            blobs[rel] = parts[0]
+
+    target_root = checkout / "target"
+    if target_root.is_dir():
+        for existing in sorted(target_root.rglob("*"), reverse=True):
+            rel = existing.relative_to(checkout).as_posix()
+            if existing.is_file() or existing.is_symlink():
+                if rel not in blobs:
+                    existing.unlink()
+            elif existing.is_dir() and not any(existing.iterdir()):
+                existing.rmdir()
+
+    restored: list[str] = []
+    for rel, mode in sorted(blobs.items()):
+        show_res = _git_bytes(repo, "show", f"{ref}:{rel}")
+        if show_res.returncode != 0:
+            raise RuntimeError(f"failed to read {ref}:{rel}: {show_res.stderr.decode(errors='replace')}")
+        dest = checkout / rel
+        if dest.is_dir():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(show_res.stdout)
+        dest.chmod(0o755 if mode == "100755" else 0o644)
+        restored.append(rel)
+    return restored
+
+
+def _find_parent_in_archive(workspace: Path, genid: str) -> str | None:
+    arch = archive_path(workspace)
+    if not arch.is_file():
+        return None
+    for row in merged_rows(arch):
+        if str(row.get("genid") or "") == str(genid):
+            parent = row.get("parent")
+            if parent is not None and str(parent).strip() and str(parent).strip() != str(genid):
+                return str(parent).strip()
+    return None
+
+
+def _maybe_auto_rollback(checkout: Path, ctx: OperatorContext) -> dict[str, Any] | None:
+    if ctx.config.get("auto_rollback") != "on_regression" or ctx.parent in (None, "0"):
+        return None
+    analysis_dir = ctx.run_dir / "analyze" / "analysis"
+    change_eval = _read_json_dict(analysis_dir / "change_evaluation.json")
+    if not isinstance(change_eval, dict) or change_eval.get("status") != "evaluated":
+        return None
+    history = _read_json_dict(analysis_dir / "history_analysis.json")
+
+    transitions = change_eval.get("transitions") if isinstance(change_eval.get("transitions"), dict) else {}
+    net_info = change_eval.get("net_transitions")
+    if isinstance(net_info, dict) and isinstance(net_info.get("net_delta"), int):
+        f2p = int(net_info.get("fail_to_pass", 0))
+        p2f = int(net_info.get("pass_to_fail", 0))
+        net_delta = int(net_info["net_delta"])
+    else:
+        f2p = sum(val == "fail_to_pass" for val in transitions.values())
+        p2f = sum(val == "pass_to_fail" for val in transitions.values())
+        net_delta = f2p - p2f
+
+    evaluations = change_eval.get("change_evaluations")
+    has_harmful = bool(change_eval.get("has_harmful_change")) or (
+        isinstance(evaluations, list)
+        and any(isinstance(item, dict) and item.get("verdict") == "HARMFUL" for item in evaluations)
+    )
+    unattributed = change_eval.get("unattributed_regressions")
+    unattributed_list = [str(item) for item in unattributed] if isinstance(unattributed, list) else []
+
+    reasons: list[str] = []
+    if net_delta < 0:
+        reasons.append(f"net_delta={net_delta} (fail_to_pass={f2p}, pass_to_fail={p2f})")
+    if has_harmful:
+        reasons.append("change_evaluation contains HARMFUL verdict")
+    if unattributed_list and net_delta <= 0:
+        reasons.append(f"unattributed_regressions={len(unattributed_list)} with net_delta={net_delta}")
+    if not reasons:
+        return None
+
+    to_base: str | None = None
+    base_rollout_genid: str | None = None
+    best_ever = (history or {}).get("best_ever") or change_eval.get("best_ever")
+    if isinstance(best_ever, dict) and best_ever.get("genid") is not None:
+        candidate = str(best_ever["genid"]).strip()
+        if candidate and candidate != str(ctx.parent):
+            to_base = candidate
+            if best_ever.get("rollout_genid") is not None:
+                base_rollout_genid = str(best_ever["rollout_genid"]).strip() or None
+    if to_base is None and change_eval.get("baseline_genid"):
+        candidate = str(change_eval["baseline_genid"]).strip()
+        if candidate and candidate != str(ctx.parent):
+            to_base = candidate
+            if change_eval.get("baseline_rollout_genid"):
+                base_rollout_genid = str(change_eval["baseline_rollout_genid"]).strip() or None
+    if to_base is None:
+        to_base = _find_parent_in_archive(ctx.workspace, str(ctx.parent)) or "0"
+    if to_base == str(ctx.parent):
+        return None
+
+    ref = f"gen/{to_base}"
+    repo = _git_repo_for_ref(checkout, ctx.workspace, ref)
+    if repo is None:
+        return None
+    restored_files = _restore_target_from_ref(repo, checkout, ref)
+    payload = {
+        "rolled_back": True,
+        "from_parent": str(ctx.parent),
+        "to_base": to_base,
+        "base_rollout_genid": base_rollout_genid,
+        "reason": "; ".join(reasons),
+        "net_transitions": {"fail_to_pass": f2p, "pass_to_fail": p2f, "net_delta": net_delta},
+        "unattributed_regressions": unattributed_list,
+        "restored_files": restored_files,
+    }
+    _write_json(ctx.run_dir / "mutate" / "rollback.json", payload)
+    return payload
+
+
+def build_prompt(
+    checkout: Path,
+    observation: str,
+    ctx: OperatorContext,
+    *,
+    rollback_info: dict[str, Any] | None = None,
+) -> str:
     del observation
     template = dict(MANIFEST_TEMPLATE)
     template["iteration"] = ctx.genid
@@ -229,9 +401,22 @@ def build_prompt(checkout: Path, observation: str, ctx: OperatorContext) -> str:
         prior_change = (
             f"Inspect the selected parent manifest and patch. Selected parent mutate artifacts: `{parent_mutate}`"
         )
+    rollback_section = ""
+    if isinstance(rollback_info, dict) and rollback_info.get("rolled_back") is True:
+        rollback_section = (
+            "# Automatic Rollback Applied\n\n"
+            f"Generation `gen/{rollback_info.get('from_parent')}` regressed ({rollback_info.get('reason')}).\n"
+            f"The framework has ALREADY deterministically restored `target/` to the best prior baseline "
+            f"`gen/{rollback_info.get('to_base')}`.\n"
+            "Do NOT manually revert the previous generation again. Inspect why `gen/"
+            f"{rollback_info.get('from_parent')}` failed in `{attribution}` and its mutate patch, "
+            "and execute a clean **PIVOT** (a new hypothesis or different component level) on top of "
+            f"`gen/{rollback_info.get('to_base')}`.\n\n"
+        )
     target_prompt = CODEX_AHE_PROMPT if (checkout / "target" / "codex.toml").is_file() else AHE_PROMPT
     return (
         f"{target_prompt.rstrip()}\n\n"
+        f"{rollback_section}"
         "# Evidence reading order\n\n"
         f"1. Read `{overview}`.\n"
         f"2. Read `{attribution}` and decide KEEP, REVISE, or ROLLBACK + PIVOT.\n"
@@ -258,7 +443,8 @@ class AheMutate(MutateOperator):
         parent_ref = patch_parent_ref(checkout, ctx)
         out = ctx.run_dir / "mutate"
         out.mkdir(parents=True, exist_ok=True)
-        prompt = build_prompt(checkout, observation, ctx)
+        rollback_info = _maybe_auto_rollback(checkout, ctx)
+        prompt = build_prompt(checkout, observation, ctx, rollback_info=rollback_info)
         (out / "prompt.md").write_text(prompt)
         try:
             agent_run = run_agent(checkout, prompt, ctx)
@@ -268,11 +454,16 @@ class AheMutate(MutateOperator):
             raise SystemExit(exc.returncode)
 
         manifest_error: ValueError | None = None
+        manifest_source = "file"
         try:
             manifest = _read_manifest_file(checkout, ctx.genid)
-        except ValueError as exc:
-            manifest = None
-            manifest_error = exc
+        except ValueError as file_exc:
+            try:
+                manifest = _extract_manifest(agent_run.output, ctx.genid)
+                manifest_source = "stdout"
+            except ValueError:
+                manifest = None
+                manifest_error = file_exc
 
         patch = create_candidate_patch(
             checkout=checkout,
@@ -287,14 +478,31 @@ class AheMutate(MutateOperator):
         _write_json(out / "changed.json", patch.changed_paths)
         _write_json(out / "surface-check.json", patch.surface_report)
         _write_json(out / "usage.json", usage)
+
+        manifest_policy = str(ctx.config.get("manifest_policy") or "strict")
+        extra_manifest_notes: list[str] = []
         if manifest_error is not None:
-            raise manifest_error
-        assert manifest is not None
-        _write_json(out / "change_manifest.json", manifest)
+            if manifest_policy != "best_effort":
+                raise manifest_error
+            (out / "manifest-error.txt").write_text(f"{manifest_error}\n", encoding="utf-8")
+            manifest_note = "change-manifest: missing (best_effort)"
+        else:
+            assert manifest is not None
+            _write_json(out / "change_manifest.json", manifest)
+            manifest_note = "change-manifest: parsed"
+            if manifest_source != "file":
+                extra_manifest_notes.append(f"change-manifest-source: {manifest_source}")
+
         notes = [
             "operator: ahe",
             f"runner: {runner_name(ctx)}",
-            "change-manifest: parsed",
+            manifest_note,
+            *extra_manifest_notes,
+            *(
+                [f"auto-rollback: gen/{rollback_info['from_parent']} -> gen/{rollback_info['to_base']}"]
+                if rollback_info is not None
+                else []
+            ),
             "written-by: operators/mutate.py",
             *patch.notes,
         ]

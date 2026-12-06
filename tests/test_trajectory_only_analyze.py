@@ -179,6 +179,12 @@ def test_aevolve_production_recipe_reaches_trajectory_judge_with_nested_mutate_c
     (checkout / "evolve.yaml").write_bytes(recipe_path.read_bytes())
     analyze = production["operators"]["analyze"]
     assert isinstance(analyze, dict)
+    judge_config = {
+        **dict(analyze["config"]),
+        "judge_max_concurrent": 4,
+        "judge_retry_attempts": 1,
+        "judge_timeout_s": 600,
+    }
     ctx = OperatorContext(
         workspace=checkout,
         checkout=checkout,
@@ -187,7 +193,7 @@ def test_aevolve_production_recipe_reaches_trajectory_judge_with_nested_mutate_c
         parent=None,
         round=None,
         fan_out=1,
-        config=dict(analyze["config"]),
+        config=judge_config,
         rng=random.Random(0),
     )
     observed: list[dict[str, object]] = []

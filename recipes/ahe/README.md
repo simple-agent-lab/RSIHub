@@ -1,20 +1,18 @@
 # AHE on Terminal-Bench 2.0
 
 This recipe keeps the AHE strategy independent from the target agent. It uses
-the shared `terminal-bench-2-30-v1` dataset. Workspace initialization freezes
-all 30 curated instances as one optimization set without synthesizing train,
-gate, and sealed partitions. Each candidate is evaluated on those same 30 tasks
-with one trial per task. That certified evaluation is replayed as the next AHE
-debugger input, so its score
-and debugger evidence come from the same retained Harbor trajectories rather
-than a separate rollout run. Each task receives one required LLM debugger
-analysis using the same model and runner as the mutate operator. The debugger uses
-`high` reasoning and an explicit 64k output budget. The change-producing
-mutation agent is Codex CLI 0.146.0 with `xhigh` reasoning, matching the
-benchmark configuration used for the reported AHE runs. Failures
-stop the generation after three attempts; there is no silent deterministic
-fallback. This is configured as `debugger_max_retries: 2`: one initial
-debugger call plus at most two retries.
+the full 89-task `terminal-bench@2.0` dataset with a deterministic,
+`membership_sha256`-pinned split of **50 Train / 19 Gate / 20 Sealed** (`seed: 0`,
+recorded in [`docs/data/terminal-bench-2.0-split.json`](../../docs/data/terminal-bench-2.0-split.json)).
+Each generation rolls out the selected parent on all 50 Train tasks
+(`rollout: harbor`, `budget_tasks: 50`, `task_sampling: head`), runs per-task
+LLM debugger analysis plus cross-task synthesis (`analyze: ahe`,
+`history_source: rollouts`, `synthesize_overview: true`), applies AHE edits with
+automatic Train-regression rollback (`auto_rollback: on_regression`), and scores
+the candidate on all 19 Gate tasks (plus final 20-task Sealed anchor evaluation).
+The debugger uses `high` reasoning and an explicit 64k output budget. The
+change-producing mutation agent is Codex CLI 0.146.0 with `xhigh` reasoning,
+matching the benchmark configuration used for the reported AHE runs.
 
 The MiniSWE target is pinned to commit
 `388da74aad620a384ab47669b17c52133e30e7c3`, whose checked-in `uv.lock` is part
@@ -32,12 +30,12 @@ and risk attribution is used only when available. The newest valid generation
 remains the next parent even after a score regression, allowing the following
 generation to attribute it and choose KEEP, REVISE, or ROLLBACK + PIVOT.
 
-Generation 0 and generations 1 through 10 use the same frozen 30-task
-optimization set. The gate operator decides parent eligibility from that
-evaluation; it does not invoke a separate task partition. The evaluator is
-frozen with capacity for 10 workers; set
-`EVOLVE_HARBOR_N_CONCURRENT_OVERRIDE=5` for a five-worker generation-1 smoke,
-then omit the override for the full run.
+Generation 0 and generations 1 through 10 evaluate every candidate on the
+frozen 19-task Gate partition (`sampling: static`, `tasks_per_round: 19`) while
+training and debugging strictly on the disjoint 50-task Train partition, with a
+final Sealed anchor evaluation on the 20 Sealed tasks. The evaluator is frozen
+with capacity for 10 workers; set `EVOLVE_HARBOR_N_CONCURRENT_OVERRIDE=5` for a
+five-worker generation-1 smoke, then omit the override for the full run.
 Candidate execution uses Harbor's native task timeouts
 (`agent_timeout_multiplier: 1`).
 

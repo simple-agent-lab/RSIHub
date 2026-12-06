@@ -18,15 +18,43 @@ if TYPE_CHECKING:
 TASK_PATH = "/tmp/evolve-miniswe-task.md"
 SHIM_PATH = "/tmp/evolve-miniswe-file-task.py"
 RESPONSES_CONFIG_PATH = "/tmp/evolve-miniswe-responses.yaml"
+EDITABLE_MUTATE_AGENT_SOURCE_ENV = "EVOLVE_EDITABLE_MUTATE_AGENT_SOURCE"
 _LAUNCH = "mini-swe-agent --yolo "
 _TASK = " --task="
 _OUTPUT = " --output="
 _EXIT = " --exit-immediately"
 
-_SHIM = """from pathlib import Path
+_SHIM = """import os
+from pathlib import Path
 import runpy
+import shutil
 import sys
 
+
+def _activate_editable_source() -> None:
+    raw = os.environ.get("EVOLVE_EDITABLE_MUTATE_AGENT_SOURCE", "").strip()
+    if not raw:
+        return
+    root = Path(raw)
+    if not root.is_dir():
+        raise RuntimeError(f"EVOLVE_EDITABLE_MUTATE_AGENT_SOURCE does not exist: {root}")
+    package_src = next((candidate for candidate in (root / "src" / "minisweagent", root / "minisweagent") if candidate.is_dir()), None)
+    if package_src is None:
+        raise RuntimeError(f"EVOLVE_EDITABLE_MUTATE_AGENT_SOURCE contains no minisweagent package: {root}")
+    snapshot_root = Path(
+        os.environ.get("EVOLVE_EDITABLE_MUTATE_AGENT_SNAPSHOT_DIR", "/tmp/evolve-editable-mutate-agent")
+    )
+    snapshot_pkg = snapshot_root / "minisweagent"
+    if snapshot_root.exists():
+        shutil.rmtree(snapshot_root)
+    snapshot_root.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(package_src, snapshot_pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    sys.path.insert(0, str(snapshot_root))
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    os.environ["PYTHONPATH"] = f"{snapshot_root}:{existing_pp}" if existing_pp else str(snapshot_root)
+
+
+_activate_editable_source()
 entrypoint = sys.argv[1]
 args = sys.argv[2:]
 task_index = next(index for index, value in enumerate(args) if value.startswith("--task-file="))
@@ -38,6 +66,19 @@ runpy.run_path(entrypoint, run_name="__main__")
 
 
 class InstalledMiniSweAgent(MiniSweAgent):
+    async def install(self, environment: BaseEnvironment) -> None:
+        if self._version:
+            probe = await environment.exec(
+                command=(
+                    'export PATH="$HOME/.local/bin:$PATH"; bin=$(command -v mini-swe-agent) && '
+                    'py=$(head -n 1 "$bin") && "${py#\\#!}" -c '
+                    + shlex.quote("from importlib.metadata import version; print(version('mini-swe-agent'))")
+                ),
+            )
+            if probe.return_code == 0 and (probe.stdout or "").strip() == self._version:
+                return
+        await super().install(environment)
+
     async def exec_as_agent(
         self,
         environment: BaseEnvironment,
@@ -59,6 +100,8 @@ class InstalledMiniSweAgent(MiniSweAgent):
         uses_responses = "model.model_class=litellm_response" in command
         configured_session_id = self._get_env("EVOLVE_SESSION_ID") or ""
         session_id = configured_session_id if configured_session_id.strip() else ""
+        if session_id == "auto":
+            session_id = f"evolve-{uuid.uuid4().hex}"
         cache_key = session_id or f"evolve-{uuid.uuid4().hex}"
         command_tokens = shlex.split(command)
         has_output_budget = any(
@@ -104,7 +147,18 @@ class InstalledMiniSweAgent(MiniSweAgent):
             f'"$MSWEA_PY" {SHIM_PATH} "$MSWEA_BIN"'
         )
         rewritten = prefix + file_launch + flags_before_task + f" --task-file={TASK_PATH}" + flags_after_task
-        return await super().exec_as_agent(environment, command=rewritten, env=env, cwd=cwd, timeout_sec=timeout_sec)
+        merged_env = dict(env) if env is not None else None
+        editable_source = (self._get_env(EDITABLE_MUTATE_AGENT_SOURCE_ENV) or "").strip()
+        if editable_source:
+            merged_env = dict(merged_env or {})
+            merged_env[EDITABLE_MUTATE_AGENT_SOURCE_ENV] = editable_source
+        return await super().exec_as_agent(
+            environment,
+            command=rewritten,
+            env=merged_env,
+            cwd=cwd,
+            timeout_sec=timeout_sec,
+        )
 
 
 FileTaskMiniSweAgent = InstalledMiniSweAgent

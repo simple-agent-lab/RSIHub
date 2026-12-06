@@ -10,8 +10,8 @@ ASSET_ROOT=${EVOLVE_ASSET_DIR:-$ROOT/.evolve-assets/terminal-bench-2.0}
 [[ $ASSET_ROOT == /* ]] || ASSET_ROOT=$CALLER/$ASSET_ROOT
 RAW_DATASET=$ASSET_ROOT/raw
 DATASET=$ASSET_ROOT/terminal-bench-2-30-v1
-READY_DATASET=$DATASET
-[[ $RECIPE == *_tbench_full ]] && READY_DATASET=$RAW_DATASET/terminal-bench
+READY_DATASET=$RAW_DATASET/terminal-bench
+[[ $RECIPE == hyperagents_dsh ]] && READY_DATASET=$DATASET
 RAW_PENDING=$ASSET_ROOT/.raw.pending
 OWNS_PENDING=0
 
@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 
 case "$RECIPE" in
-  aevolve|ahe|hyperagents|ahe_codex|gepa|hill_climb|hill_climb_codex|hyperagents_codex|hyperagents_dsh|hyperagents_tbench_full|hyperagents_codex_tbench_full) ;;
+  aevolve|aevolve_miniswe|ahe|ahe_codex|gepa|gepa_miniswe|hill_climb|hill_climb_codex|hyperagents|hyperagents_codex|hyperagents_dsh) ;;
   *)
     [[ -f "$RECIPE" || -f "$RECIPE/evolve.yaml" ]] || {
       echo "unsupported recipe; supported recipes are Terminal-Bench profiles or a recipe YAML path" >&2; exit 2;
@@ -75,7 +75,9 @@ if [[ ! -d "$RAW_DATASET/terminal-bench" ]]; then
   mv "$RAW_PENDING" "$RAW_DATASET"
   OWNS_PENDING=0
 fi
-uv run --frozen python scripts/examples/terminal_bench_smoke/prepare_dataset.py "$RAW_DATASET" "$DATASET"
+if [[ $RECIPE == hyperagents_dsh ]]; then
+  uv run --frozen python scripts/examples/terminal_bench_smoke/prepare_dataset.py "$RAW_DATASET" "$DATASET"
+fi
 
 if [[ $RUNTIME_KIND == local ]]; then
   if [[ $REBUILD == --rebuild ]]; then

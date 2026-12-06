@@ -351,7 +351,7 @@ fi
 while IFS= read -r runtime_entry || [ -n "$runtime_entry" ]; do
   if [ -n "$runtime_entry" ]; then
     case "$runtime_entry" in
-      UV_OFFLINE=*) set -- "$@" --ae "$runtime_entry" ;;
+      UV_OFFLINE=*|UV_PYTHON=*|UV_PYTHON_INSTALL_DIR=*) set -- "$@" --ae "$runtime_entry" ;;
       *) set -- "$@" --ae "$runtime_entry" --ve "$runtime_entry" ;;
     esac
   fi

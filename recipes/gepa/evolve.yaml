@@ -13,8 +13,29 @@ surface:
     - target/**
   exclude: []
 operators:
-  select: {operator: pareto, timeout_s: 600, config: {seed: 0}}
-  rollout: {operator: harbor, timeout_s: 3600, config: {budget_tasks: 10, task_sampling: generation_shuffle, n_concurrent: 4, agent_setup_timeout_multiplier: 1, max_retries: 1}}
+  select:
+    operator: pareto
+    timeout_s: 600
+    config:
+      seed: 0
+      use_merge: true
+      max_merge_invocations: 5
+      components:
+        system_prompt: target/prompt.md
+        task_execution_skill: target/skills/task-execution
+  rollout:
+    operator: harbor
+    timeout_s: 3600
+    config:
+      budget_tasks: 5
+      task_sampling: epoch_shuffle
+      n_concurrent: 4
+      agent_setup_timeout_multiplier: 1
+      max_retries: 1
+      skip_perfect_score: true
+      perfect_score: 1.0
+      max_perfect_resamples: 3
+      skip_rollout_on_merge: true
   analyze:
     operator: gepa
     timeout_s: 600
@@ -22,7 +43,7 @@ operators:
       components:
         system_prompt: target/prompt.md
         task_execution_skill: target/skills/task-execution
-      max_cases: 10
+      max_cases: 5
       field_limit: 4000
   mutate:
     operator: gepa
@@ -40,19 +61,32 @@ operators:
         system_prompt: target/prompt.md
         task_execution_skill: target/skills/task-execution
       component_strategy: round_robin
-      max_examples: 10
+      enforce_component_scope: true
+      skip_perfect_score: true
+      max_examples: 5
       max_retries: 1
-  validate: {operator: minibatch_improvement, timeout_s: 3600, config: {criterion: strict, n_concurrent: 4, agent_setup_timeout_multiplier: 1, max_retries: 1}}
+  validate:
+    operator: minibatch_improvement
+    timeout_s: 3600
+    config:
+      criterion: strict
+      agent_error_as_zero: true
+      incomplete_policy: paired_valid
+      min_valid_coverage: 0.5
+      merge_validation: passthrough
+      n_concurrent: 4
+      agent_setup_timeout_multiplier: 1
+      max_retries: 1
   gate: {operator: parent_eligible, timeout_s: 600, config: {}}
   record: {operator: gepa, timeout_s: 600, config: {}}
   timeout_s: 600
 evaluator:
   engine: harbor
-  dataset: terminal-bench-2-30-v1
+  dataset: terminal-bench@2.0
   agent: target.agent:HarborAgent
-  split: {train: 0.5, gate: 0.4, sealed: 0.1, seed: 0}
+  split: {counts: {train: 50, gate: 19, sealed: 20}, seed: 0, membership_sha256: 771e824b318de3c7011cfbd08f0b79aa5d993a8143e2bafb78c690f3121e781a}
   sampling: static
-  tasks_per_round: 10
+  tasks_per_round: 19
   anchor: {final: true, every_rounds: 0}
   repetitions: 1
   n_concurrent: 4

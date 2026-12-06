@@ -9,11 +9,12 @@ from evolve.evaluation import ContractResolutionContext, resolve_evaluation_cont
 
 EXPECTED_OPERATOR_VARIANTS = {
     "aevolve": ("greedy", "harbor", "aevolve", "hillclimb"),
-    "ahe": ("ahe_latest", "parent_evaluation", "ahe", "ahe_artifact_valid"),
+    "aevolve_miniswe": ("greedy", "harbor", "aevolve", "hillclimb"),
+    "ahe": ("ahe_latest", "harbor", "ahe", "ahe_artifact_valid"),
     "gepa": ("pareto", "harbor", "gepa", "parent_eligible"),
-    "hyperagents": ("score_child_prop", "parent_evaluation", "hyperagents", "parent_eligible"),
-    "hyperagents_codex_tbench_full": ("score_child_prop", "harbor", "hyperagents", "parent_eligible"),
-    "hyperagents_tbench_full": ("score_child_prop", "parent_evaluation", "hyperagents", "parent_eligible"),
+    "gepa_miniswe": ("pareto", "harbor", "gepa", "parent_eligible"),
+    "hyperagents": ("score_child_prop", "harbor", "hyperagents", "parent_eligible"),
+    "hyperagents_codex": ("score_child_prop", "harbor", "hyperagents", "parent_eligible"),
 }
 
 
@@ -21,11 +22,12 @@ EXPECTED_OPERATOR_VARIANTS = {
     ("recipe", "managed_candidate", "expected_surface"),
     [
         ("aevolve", False, ["target/**"]),
+        ("aevolve_miniswe", True, ["target/**"]),
         ("ahe", True, ["target/**"]),
         ("gepa", False, ["target/**"]),
+        ("gepa_miniswe", True, ["target/src/minisweagent/config/mini.yaml"]),
         ("hyperagents", True, ["target/**", "operators/**"]),
-        ("hyperagents_codex_tbench_full", False, ["target/**", "operators/**"]),
-        ("hyperagents_tbench_full", True, ["target/**", "operators/**"]),
+        ("hyperagents_codex", False, ["target/**", "operators/**"]),
     ],
 )
 def test_all_partner_recipes_resolve_the_same_automatic_contract_schema(

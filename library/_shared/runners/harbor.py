@@ -750,6 +750,38 @@ def _harbor_process_env(
     return runtime.process_environment(sanitized)
 
 
+EDITABLE_MUTATE_AGENT_SOURCE_ENV = "EVOLVE_EDITABLE_MUTATE_AGENT_SOURCE"
+
+
+def resolve_editable_mutate_agent_source(checkout: Path, config: Mapping[str, Any]) -> str | None:
+    """Resolve an optional checkout-relative editable mutate agent source directory."""
+    raw = config.get("editable_mutate_agent_source")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("editable_mutate_agent_source must be a string")
+    value = raw.strip()
+    if not value:
+        return None
+    root = checkout.resolve()
+    if value == "auto":
+        default_meta = checkout / "operators" / "mutate_agent"
+        if default_meta.is_dir() and not default_meta.is_symlink():
+            return "operators/mutate_agent"
+        if (checkout / "target" / "src" / "minisweagent").is_dir() or (checkout / "target" / "minisweagent").is_dir():
+            return "target"
+        return None
+    relative = Path(value)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"editable_mutate_agent_source must be checkout-relative: {value}")
+    resolved = (checkout / relative).resolve()
+    if root not in resolved.parents:
+        raise ValueError(f"editable_mutate_agent_source escaped the checkout: {value}")
+    if not resolved.is_dir() or resolved.is_symlink():
+        raise ValueError(f"editable_mutate_agent_source directory does not exist: {relative.as_posix()}")
+    return relative.as_posix()
+
+
 def _installed_miniswe_config_command(
     harbor: list[str],
     source: Path,
@@ -761,8 +793,12 @@ def _installed_miniswe_config_command(
     *,
     artifact: str | None,
     agent_timeout_s: float | None,
+    checkout: Path | None = None,
 ) -> list[str]:
     agent_env = _agent_env(config)
+    editable_rel = resolve_editable_mutate_agent_source(checkout, config) if checkout is not None else None
+    if editable_rel:
+        agent_env[EDITABLE_MUTATE_AGENT_SOURCE_ENV] = f"/app/task/workspace/{editable_rel}"
     agent: dict[str, Any] = {
         "name": str(config.get("agent")),
         "env": agent_env,
@@ -879,6 +915,8 @@ def _build_command(
     job_name: str,
     config: dict[str, Any],
     timeout_s: float,
+    *,
+    checkout: Path | None = None,
 ) -> list[str]:
     agent = str(config.get("agent") or "codex")
     if is_installed_miniswe_agent(agent):
@@ -892,8 +930,12 @@ def _build_command(
             config,
             artifact=_ARTIFACT_SOURCE,
             agent_timeout_s=timeout_s,
+            checkout=checkout,
         )
     command = _base_command(harbor, bundle.task_root, prompt_path, jobs_root, tasks_dir, job_name, config)
+    editable_rel = resolve_editable_mutate_agent_source(checkout, config) if checkout is not None else None
+    if editable_rel:
+        command.extend(["--ae", f"{EDITABLE_MUTATE_AGENT_SOURCE_ENV}=/app/task/workspace/{editable_rel}"])
     workdir_index = command.index("--workdir")
     command[workdir_index + 1] = _HARBOR_WORKDIR
     tasks_index = command.index("--tasks-dir")
@@ -1293,6 +1335,7 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             job_name,
             ctx.config,
             ctx.timeout_s,
+            checkout=checkout,
         )
         _write_json(
             harbor_root / "command.json",

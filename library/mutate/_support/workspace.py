@@ -17,14 +17,22 @@ def _relative(value: object) -> str | None:
     return path.as_posix()
 
 
+def _component_prompt_candidate(value: object) -> str | None:
+    if isinstance(value, list) and value:
+        value = value[0]
+    if isinstance(value, str) and "#" in value:
+        value = value.split("#", 1)[0]
+    return _relative(value)
+
+
 def _detected_prompt(checkout: Path, config: dict[str, Any]) -> str | None:
     configured = _relative(config.get("prompt_path"))
     if configured is not None:
         return configured
     components = config.get("components")
     if isinstance(components, dict):
-        for name in ("system_prompt", "prompt"):
-            candidate = _relative(components.get(name))
+        for name in ("system_prompt", "prompt", "system_template", "instance_template"):
+            candidate = _component_prompt_candidate(components.get(name))
             if candidate is not None:
                 return candidate
     for candidate in (
@@ -60,8 +68,11 @@ def _editable_roots(config: dict[str, Any], includes: list[str]) -> list[str]:
     return roots or ["target"]
 
 
-def _location(label: str, path: str | None) -> str:
-    return f"- {label}: `{path}`" if path is not None else f"- {label}: not configured or detected"
+def _location(label: str, path: str | None, *, format_hint: str = "") -> str:
+    if path is None:
+        return f"- {label}: not configured or detected"
+    suffix = f" ({format_hint})" if format_hint else ""
+    return f"- {label}: `{path}`{suffix}"
 
 
 def workspace_contract(
@@ -97,8 +108,8 @@ def workspace_contract(
         "they do not narrow the mutation permission above.\n\n"
         "## Runtime Context Locations\n\n"
         f"{_location('Runtime prompt/config', prompt)}\n"
-        f"{_location('Reusable skills', skills)}\n"
-        f"{_location('Long-term memory', memory)}\n\n"
+        f"{_location('Reusable skills', skills, format_hint='each skill is `<name>/SKILL.md` with optional YAML frontmatter')}\n"
+        f"{_location('Long-term memory', memory, format_hint='top-level `*.jsonl`, one JSON object per line; non-`.jsonl` files are ignored by CandidateMiniSweAgent')}\n\n"
         "A file in a skills or memory directory affects the deployed agent only if the candidate runtime "
         "loads or invokes it. When proposing such a file, verify or implement that runtime path in the same candidate."
     )

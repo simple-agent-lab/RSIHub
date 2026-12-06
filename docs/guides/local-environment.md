@@ -37,8 +37,9 @@ evaluator:
 
 Every operator that launches Harbor trials needs its own `environment` entry:
 a `validate` stage without one silently falls back to Docker and reports every
-child trial as an infrastructure failure. The `gepa_local` recipe ships all of
-this preconfigured.
+child trial as an infrastructure failure. The
+`tests/fixtures/recipes/gepa-local-smoke` fixture recipe shows all of this
+preconfigured.
 
 Task directories must satisfy Harbor discovery — `task.toml`,
 `instruction.md`, an `environment/` directory (required even though this

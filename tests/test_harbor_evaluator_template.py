@@ -899,6 +899,7 @@ def test_harbor_smoke_is_install_only_and_exposes_raw_diagnostics(tmp_path: Path
         "UV_CACHE_DIR": "/opt/evolve/uv/cache",
         "UV_LINK_MODE": "copy",
         "UV_OFFLINE": "1",
+        "UV_PYTHON": "3.12",
         "UV_PYTHON_INSTALL_DIR": "/opt/evolve/uv/python",
     }
     codex_binary = tmp_path / "codex"
@@ -953,7 +954,7 @@ def test_harbor_smoke_is_install_only_and_exposes_raw_diagnostics(tmp_path: Path
     verifier_environment = [args[index + 1] for index, value in enumerate(args) if value == "--ve"]
     for key, value in runtime_env.items():
         assert f"{key}={value}" in agent_environment
-        if key == "UV_OFFLINE":
+        if key in {"UV_OFFLINE", "UV_PYTHON", "UV_PYTHON_INSTALL_DIR"}:
             assert f"{key}={value}" not in verifier_environment
         else:
             assert f"{key}={value}" in verifier_environment

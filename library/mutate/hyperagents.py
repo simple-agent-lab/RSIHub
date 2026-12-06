@@ -13,6 +13,7 @@ from evolve.frozen.interfaces import MutateOperator, MutateResult
 from evolve.patching import create_candidate_patch, load_surface_policy, patch_parent_ref
 from library._shared.artifacts import render_artifact_guidance
 from library._shared.runners import run_agent, runner_name
+from library._shared.runners.harbor import resolve_editable_mutate_agent_source
 from library.mutate._config import WORKSPACE_CONFIG
 from library.mutate._support.workspace import workspace_contract
 
@@ -80,24 +81,37 @@ def build_prompt(checkout: Path, observation: str, ctx) -> str:
     feedback = current_run / "feedback"
     selected = feedback / "evidence" / "selected.md"
     latest_diff = feedback / "last_accepted.diff"
+    history_diffs = feedback / "history-diffs"
     trace_evidence = current_run / "analyze" / "evidence"
     rollout = current_run / "rollout"
+    expose_gate_data = bool(ctx.config.get("expose_gate_data", False))
+    archive_path = (experiment / "archive.jsonl") if expose_gate_data else (feedback / "archive-summary.json")
+    editable_rel = resolve_editable_mutate_agent_source(checkout, ctx.config)
+    editable_agent_line = (
+        f"Self-editable mutate agent runtime: `{editable_rel}/` "
+        "(loaded from a snapshot at agent startup; edits take effect on the next generation)\n"
+        if editable_rel
+        else ""
+    )
     return (
         f"{PROMPT.rstrip()}\n\n"
         f"{workspace_contract(checkout, ctx.config)}\n\n"
         "# Evidence reading order\n\n"
         f"1. Read `{feedback / 'index.md'}` for the evidence map.\n"
-        f"2. Read `{selected}` and `{latest_diff}` for selected findings and the latest accepted change.\n"
-        f"3. Inspect relevant files under `{trace_evidence}`.\n"
-        f"4. Open raw rollout artifacts under `{rollout}` only when analyzed evidence is insufficient.\n"
-        "5. Edit the candidate only after reviewing the relevant evidence.\n\n"
+        f"2. Read `{selected}`, `{archive_path}`, and `{latest_diff}` for selected findings, archive history, and the latest accepted change.\n"
+        f"3. Inspect `{history_diffs / 'index.json'}` and relevant `gen-*.diff` files under `{history_diffs}` to learn from prior branches.\n"
+        f"4. Inspect relevant files under `{trace_evidence}`.\n"
+        f"5. Open raw rollout artifacts under `{rollout}` only when analyzed evidence is insufficient.\n"
+        "6. Edit the candidate only after reviewing the relevant evidence.\n\n"
         f"Repository: {repository}\n"
         f"Feedback bundle: {feedback}\n"
+        f"Archive: {archive_path}\n"
+        f"Historical branch diffs: {history_diffs}\n"
         f"Complete history: {feedback / 'evidence' / 'history.json'}\n"
         f"Raw trace evidence: {trace_evidence}\n"
-        f"Archive: {experiment / 'archive.jsonl'}\n"
         f"Prior generation artifacts: {experiment / 'runs'}\n"
         f"Current generation artifacts: {current_run}\n"
+        f"{editable_agent_line}"
         f"\n{render_artifact_guidance(ctx, experiment)}\n\n"
         f"Iterations remaining after this proposal: {_remaining_iterations(ctx)}\n\n"
         "Edit the checkout directly. Do not print a patch instead of editing files.\n"

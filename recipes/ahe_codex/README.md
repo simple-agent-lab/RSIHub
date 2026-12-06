@@ -14,11 +14,11 @@ that entry in the selected `ENV_FILE`); no home-directory credential lookup is
 performed. The credential remains runtime state and is not copied into the
 candidate genome.
 
-The recipe uses a versioned 30-task subset derived from the official
-`terminal-bench@2.0` dataset. Task names and content digests are checked into the
-[quick-start manifest](../../scripts/examples/terminal_bench_smoke/dataset-manifest.json);
-this prevents a missing local directory from silently turning into a different
-experiment.
+The recipe uses the full 89-task `terminal-bench@2.0` dataset with the
+deterministic, `membership_sha256`-pinned **50 Train / 19 Gate / 20 Sealed**
+split recorded in [`docs/data/terminal-bench-2.0-split.json`](../../docs/data/terminal-bench-2.0-split.json);
+workspace initialization verifies every task name and assignment against the
+pinned digest.
 
 Prepare the dataset and pinned image, then run:
 
@@ -27,9 +27,9 @@ Prepare the dataset and pinned image, then run:
 ./scripts/run_recipe_demo.sh ahe_codex
 ```
 
-Generation 0 and subsequent generations use the same frozen 30 tasks. This is
-an optimization curve over the selected set, not a held-out generalization
-claim. To compare another task set, create a new manifest and experiment ID.
+Each generation rolls out on the 50 Train tasks (`rollout: harbor`,
+`task_sampling: head`), evaluates candidates on the 19 Gate tasks, and runs a
+final anchor evaluation on the 20 Sealed tasks.
 
 When Harbor uses Docker through Colima or Docker Desktop, keep the workspace,
 dataset, and `EVOLVE_UV_CACHE_DIR` on a host path shared with the VM. Colima

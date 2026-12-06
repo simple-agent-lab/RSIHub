@@ -17,13 +17,17 @@ harder attribution problem than target-only evolution.
 ## Use the shipped capabilities
 
 Run `./evolve operator active . --json` before choosing a stage. The shipped
-HyperAgents profile normally combines population-aware selection,
-`parent_evaluation`, `trace_browser`, a `hyperagents` mutate operator, and an
-independent `hyperagents` validate stage. Invoke configured direct evidence
-and admission stages and inspect their generation artifacts. Use the configured
-`mutate` through the driver when it should own both target and process
-edits; an outer agent may instead edit both only when both paths are declared in
-the mutable surface.
+HyperAgents profile combines population-aware selection (`score_child_prop` with
+`child_count_mode: valid_parents` and `select_source: latest_valid` with
+fallback), `parent_evaluation`, `trace_browser` (plus sanitized
+`feedback/archive-summary.json` and cross-branch `feedback/history-diffs/`), a
+`hyperagents` mutate operator (with optional `editable_mutate_agent_source` for
+self-modifiable mutate agents such as MiniSWE), and an independent `hyperagents`
+validate stage that compiles all Python under `operators/**` and `target/**`.
+Invoke configured direct evidence and admission stages and inspect their
+generation artifacts. Use the configured `mutate` through the driver when it
+should own both target and process edits; an outer agent may instead edit both
+only when both paths are declared in the mutable surface.
 
 Read active `operators/<stage>.py` files only for a justified process diagnosis
 or mutation. Use the matching `library/select/`, `library/analyze/`,

@@ -5,17 +5,16 @@ from evolve.config import RECIPE_NAMES
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED = {
     "aevolve",
+    "aevolve_miniswe",
     "ahe",
     "ahe_codex",
     "gepa",
-    "gepa_local",
+    "gepa_miniswe",
     "hill_climb",
     "hill_climb_codex",
     "hyperagents",
     "hyperagents_codex",
-    "hyperagents_codex_tbench_full",
     "hyperagents_dsh",
-    "hyperagents_tbench_full",
 }
 
 
@@ -30,6 +29,7 @@ def test_repository_exposes_only_supported_recipes() -> None:
 
 def test_recipe_fixtures_are_classified() -> None:
     assert _directories(ROOT / "tests/fixtures/recipes") == {
+        "gepa-local-smoke",
         "hill_climb-smoke",
         "hyperagents-smoke",
     }

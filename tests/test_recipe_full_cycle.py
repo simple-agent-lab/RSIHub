@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import UV_SOURCE_RECIPES, generated_workspace_uv_env, write_identity_dataset, write_locked_miniswe_seed
+from conftest import UV_SOURCE_RECIPES, generated_workspace_uv_env, write_locked_miniswe_seed, write_tb20_dataset
 
 from evolve.config import load_config
 from evolve.workspace import InitOptions, init_workspace
@@ -20,10 +20,11 @@ from evolve.workspace import InitOptions, init_workspace
 FIXTURES = Path(__file__).parent / "fixtures/recipe_cycle"
 RECIPES = (
     "aevolve",
+    "aevolve_miniswe",
     "ahe",
     "ahe_codex",
     "gepa",
-    "gepa_local",
+    "gepa_miniswe",
     "hill_climb",
     "hill_climb_codex",
     "hyperagents",
@@ -44,14 +45,21 @@ def test_old_recipe_completes_generation_without_models(
         seed = write_locked_miniswe_seed(tmp_path / "seed")
         prompt = seed / "src/minisweagent/config/mini.yaml"
         prompt.parent.mkdir(parents=True)
-        prompt.write_text("agent:\n  system_template: You are a helpful agent.\n  instance_template: '{{task}}'\n")
+        prompt.write_text(
+            "agent:\n"
+            "  system_template: You are a helpful agent.\n"
+            "  instance_template: '{{task}}'\n"
+            "model:\n"
+            "  observation_template: '{{ output.output }}'\n"
+            "  format_error_template: '{{error}}'\n"
+        )
     workspace = tmp_path / "workspace"
     init_workspace(
         InitOptions(
             workspace=workspace,
             recipe=recipe,
             seed=str(seed) if seed else None,
-            dataset=str(write_identity_dataset(tmp_path / "tasks", count=100)),
+            dataset=str(write_tb20_dataset(tmp_path / "tasks")),
         )
     )
     original_config = load_config(workspace / "evolve.yaml")
@@ -106,12 +114,15 @@ def test_old_recipe_completes_generation_without_models(
     assert json.loads((run / "record/fields.json").read_text())
     assert json.loads((workspace / "best_ever.json").read_text())["genid"] == "1"
     analysis = json.loads((run / "analyze/summary.json").read_text())
-    if recipe == "aevolve":
-        assert analysis["judge_verdicts"] == analysis["cases"] > 0
+    if recipe in {"aevolve", "aevolve_miniswe"}:
+        assert analysis["cases"] > 0
+        scope_check = json.loads((run / "mutate/scope-check.json").read_text())
+        assert scope_check["enforced"] is True
+        assert scope_check["ok"] is True
     if recipe in {"ahe", "ahe_codex"}:
         assert analysis["debugger_errors"] == 0
         assert json.loads((run / "mutate/change_manifest.json").read_text())["changes"]
-    if recipe in {"gepa", "gepa_local"}:
+    if recipe in {"gepa", "gepa_miniswe"}:
         comparison = json.loads((run / "validate/comparison.json").read_text())
         assert comparison["accepted"] is True
         assert comparison["child_total"] > comparison["parent_total"]

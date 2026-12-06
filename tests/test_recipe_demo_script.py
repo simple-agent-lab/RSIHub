@@ -99,8 +99,8 @@ def test_recipe_demo_routes_common_overrides_through_uv(tmp_path: Path) -> None:
 
     calls = _calls(calls_path)
     assert calls[0] == ["sync", "--frozen"]
-    assert calls[1][2:4] == ["python", "scripts/examples/terminal_bench_smoke/prepare_dataset.py"]
-    assert calls[2] == [
+    assert not any("scripts/examples/terminal_bench_smoke/prepare_dataset.py" in call for call in calls)
+    assert calls[1] == [
         "run",
         "--frozen",
         "evolve",
@@ -109,12 +109,12 @@ def test_recipe_demo_routes_common_overrides_through_uv(tmp_path: Path) -> None:
         "--recipe",
         "gepa",
         "--dataset",
-        str(assets / "terminal-bench-2-30-v1"),
+        str(assets / "raw" / "terminal-bench"),
         "--tasks",
         "4",
     ]
-    assert calls[3] == ["run", "--frozen", f"{workspace}/evolve", "preflight", str(workspace)]
-    assert calls[4] == [
+    assert calls[2] == ["run", "--frozen", f"{workspace}/evolve", "preflight", str(workspace)]
+    assert calls[3] == [
         "run",
         "--frozen",
         f"{workspace}/evolve",
@@ -143,7 +143,7 @@ def test_recipe_demo_loads_the_optional_env_file(tmp_path: Path) -> None:
 
     calls = _calls(calls_path)
     assert calls[1][:4] == ["run", "--frozen", "--env-file", str(env_file)]
-    assert calls[2] == [
+    assert calls[1] == [
         "run",
         "--frozen",
         "--env-file",
@@ -154,61 +154,64 @@ def test_recipe_demo_loads_the_optional_env_file(tmp_path: Path) -> None:
         "--recipe",
         "ahe",
         "--dataset",
+        str(assets / "raw" / "terminal-bench"),
+    ]
+
+
+def test_miniswe_recipe_demos_use_the_official_full_export(tmp_path: Path) -> None:
+    for recipe in ("aevolve_miniswe", "gepa_miniswe", "hyperagents"):
+        case = tmp_path / recipe
+        case.mkdir()
+        fake_bin, calls_path = _fake_uv(case)
+        assets = _assets(case)
+        workspace = case / "workspace"
+
+        subprocess.run(
+            ["bash", str(SCRIPT), recipe],
+            check=True,
+            cwd=case,
+            env=_environment(fake_bin, calls_path, EVOLVE_ASSET_DIR=str(assets), WORKSPACE=str(workspace)),
+        )
+
+        calls = _calls(calls_path)
+        assert not any("scripts/examples/terminal_bench_smoke/prepare_dataset.py" in call for call in calls)
+        assert calls[1] == [
+            "run",
+            "--frozen",
+            "evolve",
+            "init",
+            str(workspace),
+            "--recipe",
+            recipe,
+            "--dataset",
+            str(assets / "raw" / "terminal-bench"),
+        ]
+
+
+def test_hyperagents_dsh_demo_keeps_the_30_task_subset(tmp_path: Path) -> None:
+    fake_bin, calls_path = _fake_uv(tmp_path)
+    assets = _assets(tmp_path)
+    workspace = tmp_path / "workspace"
+
+    subprocess.run(
+        ["bash", str(SCRIPT), "hyperagents_dsh"],
+        check=True,
+        cwd=tmp_path,
+        env=_environment(fake_bin, calls_path, EVOLVE_ASSET_DIR=str(assets), WORKSPACE=str(workspace)),
+    )
+
+    calls = _calls(calls_path)
+    assert any("scripts/examples/terminal_bench_smoke/prepare_dataset.py" in call for call in calls)
+    assert calls[2] == [
+        "run",
+        "--frozen",
+        "evolve",
+        "init",
+        str(workspace),
+        "--recipe",
+        "hyperagents_dsh",
+        "--dataset",
         str(assets / "terminal-bench-2-30-v1"),
-    ]
-
-
-def test_full_hyperagents_demo_uses_the_official_export_without_rebuilding_subset(tmp_path: Path) -> None:
-    fake_bin, calls_path = _fake_uv(tmp_path)
-    assets = _assets(tmp_path)
-    workspace = tmp_path / "workspace"
-
-    subprocess.run(
-        ["bash", str(SCRIPT), "hyperagents_tbench_full"],
-        check=True,
-        cwd=tmp_path,
-        env=_environment(fake_bin, calls_path, EVOLVE_ASSET_DIR=str(assets), WORKSPACE=str(workspace)),
-    )
-
-    calls = _calls(calls_path)
-    assert not any("scripts/examples/terminal_bench_smoke/prepare_dataset.py" in call for call in calls)
-    assert calls[1] == [
-        "run",
-        "--frozen",
-        "evolve",
-        "init",
-        str(workspace),
-        "--recipe",
-        "hyperagents_tbench_full",
-        "--dataset",
-        str(assets / "raw" / "terminal-bench"),
-    ]
-
-
-def test_full_codex_hyperagents_demo_uses_the_official_export(tmp_path: Path) -> None:
-    fake_bin, calls_path = _fake_uv(tmp_path)
-    assets = _assets(tmp_path)
-    workspace = tmp_path / "workspace"
-
-    subprocess.run(
-        ["bash", str(SCRIPT), "hyperagents_codex_tbench_full"],
-        check=True,
-        cwd=tmp_path,
-        env=_environment(fake_bin, calls_path, EVOLVE_ASSET_DIR=str(assets), WORKSPACE=str(workspace)),
-    )
-
-    calls = _calls(calls_path)
-    assert not any("scripts/examples/terminal_bench_smoke/prepare_dataset.py" in call for call in calls)
-    assert calls[1] == [
-        "run",
-        "--frozen",
-        "evolve",
-        "init",
-        str(workspace),
-        "--recipe",
-        "hyperagents_codex_tbench_full",
-        "--dataset",
-        str(assets / "raw" / "terminal-bench"),
     ]
 
 
@@ -233,8 +236,8 @@ def test_recipe_demo_resolves_relative_overrides_from_the_callers_directory(tmp_
 
     calls = _calls(calls_path)
     assert calls[1][:4] == ["run", "--frozen", "--env-file", str(env_file)]
-    assert str(tmp_path / "caller" / "workspace") in calls[2]
-    assert str(assets / "terminal-bench-2-30-v1") in calls[2]
+    assert str(tmp_path / "caller" / "workspace") in calls[1]
+    assert str(assets / "raw" / "terminal-bench") in calls[1]
 
 
 def test_recipe_demo_rejects_missing_setup_assets_before_sync(tmp_path: Path) -> None:

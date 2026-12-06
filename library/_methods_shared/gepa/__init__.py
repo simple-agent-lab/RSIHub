@@ -7,6 +7,51 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .components import (
+    ComponentSpec,
+    ScopeCheckResult,
+    apply_component_merge,
+    component_file_paths,
+    component_specs,
+    dump_yaml_clean,
+    load_merge_plan,
+    merge_plan_path,
+    normalize_required_placeholders,
+    parse_component_spec,
+    read_component_snapshot,
+    required_placeholders_for_components,
+    verify_component_scope,
+)
+from .merge import (
+    ancestors_of,
+    build_lineage,
+    plan_pareto_merge,
+)
+
+__all__ = [
+    "ComponentSpec",
+    "ScopeCheckResult",
+    "ancestors_of",
+    "apply_component_merge",
+    "build_lineage",
+    "component_file_paths",
+    "component_paths",
+    "component_specs",
+    "dump_yaml_clean",
+    "load_merge_plan",
+    "merge_plan_path",
+    "normalize_components",
+    "normalize_required_placeholders",
+    "parse_component_spec",
+    "path_in_scopes",
+    "plan_pareto_merge",
+    "read_component_snapshot",
+    "read_json",
+    "required_placeholders_for_components",
+    "selected_component_names",
+    "verify_component_scope",
+]
+
 
 def read_json(path: Path) -> object:
     try:
@@ -32,12 +77,8 @@ def normalize_components(raw: object) -> dict[str, list[str]]:
             raise ValueError("each GEPA component must map to one or more relative paths")
         paths: list[str] = []
         for value in values:
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError("each GEPA component must map to one or more relative paths")
-            relative = Path(value.strip())
-            if relative.is_absolute() or ".." in relative.parts or relative.as_posix() in {"", "."}:
-                raise ValueError("GEPA component path must be checkout-relative")
-            paths.append(relative.as_posix().rstrip("/"))
+            spec = parse_component_spec(value)
+            paths.append(spec.raw)
         normalized[name] = paths
     return normalized
 
@@ -56,4 +97,11 @@ def selected_component_names(config: dict[str, Any], genid: str) -> list[str]:
 
 def path_in_scopes(path: str, scopes: list[str]) -> bool:
     normalized = Path(path).as_posix().rstrip("/")
-    return any(normalized == scope or normalized.startswith(scope + "/") for scope in scopes)
+    for scope in scopes:
+        spec = parse_component_spec(scope)
+        if spec.is_yaml_field:
+            if normalized == spec.path:
+                return True
+        elif normalized == spec.path or normalized.startswith(spec.path + "/"):
+            return True
+    return False

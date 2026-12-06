@@ -13,7 +13,7 @@ from typing import Any
 from evolve.frozen import sdk
 from evolve.frozen.config import Config, custom, integer
 from evolve.frozen.interfaces import AnalyzeOperator, AnalyzeResult, OperatorContext
-from library._methods_shared.gepa import component_paths, normalize_components, read_json
+from library._methods_shared.gepa import component_paths, load_merge_plan, normalize_components, read_json
 
 CONFIG = Config(
     {
@@ -79,6 +79,73 @@ class GepaAnalyze(AnalyzeOperator):
     def analyze(self, checkout: Path, ctx: OperatorContext) -> AnalyzeResult:
         del checkout
         components = component_paths(ctx.config)
+        root = ctx.run_dir / "analyze" / "evidence"
+
+        merge_plan = load_merge_plan(ctx.run_dir, ctx.workspace, ctx.genid)
+        if merge_plan is not None and merge_plan.get("mode") == "merge":
+            manifest = {
+                "analyze_operator": "gepa",
+                "mode": "merge",
+                "merge_plan": merge_plan,
+                "components": components,
+                "component_evidence": {},
+            }
+            _write_json(root / "manifest.json", manifest)
+            note = (
+                "# GEPA Pareto Merge Generation\n\n"
+                f"Scheduled deterministic merge of `gen/{merge_plan.get('parent_a')}` and "
+                f"`gen/{merge_plan.get('parent_b')}` from common ancestor `gen/{merge_plan.get('ancestor')}`.\n"
+            )
+            (root / "selected.md").write_text(note, encoding="utf-8")
+            (ctx.run_dir / "analyze" / "feedback.md").write_text(note, encoding="utf-8")
+            return AnalyzeResult(
+                summary={
+                    "operator": "gepa",
+                    "mode": "merge",
+                    "cases": 0,
+                    "usable_cases": 0,
+                    "components": list(components),
+                },
+                artifacts=[
+                    "analyze/feedback.md",
+                    "analyze/evidence/manifest.json",
+                    "analyze/evidence/selected.md",
+                ],
+            )
+
+        rollout_summary = read_json(ctx.run_dir / "rollout" / "summary.json")
+        if isinstance(rollout_summary, dict) and rollout_summary.get("skip_mutation") is True:
+            manifest = {
+                "analyze_operator": "gepa",
+                "mode": "skip_perfect",
+                "skip_reason": "all_perfect_minibatch",
+                "components": components,
+                "component_evidence": {},
+            }
+            _write_json(root / "manifest.json", manifest)
+            note = (
+                "# GEPA Skip Perfect Minibatch\n\n"
+                "All sampled minibatch attempts achieved the perfect score threshold; "
+                "reflective mutation will be skipped.\n"
+            )
+            (root / "selected.md").write_text(note, encoding="utf-8")
+            (ctx.run_dir / "analyze" / "feedback.md").write_text(note, encoding="utf-8")
+            return AnalyzeResult(
+                summary={
+                    "operator": "gepa",
+                    "mode": "skip_perfect",
+                    "skip_mutation": True,
+                    "cases": int(rollout_summary.get("tasks_observed") or 0),
+                    "usable_cases": 0,
+                    "components": list(components),
+                },
+                artifacts=[
+                    "analyze/feedback.md",
+                    "analyze/evidence/manifest.json",
+                    "analyze/evidence/selected.md",
+                ],
+            )
+
         payload = read_json(ctx.run_dir / "rollout" / "cases.json")
         cases = [case for case in payload if isinstance(case, dict)] if isinstance(payload, list) else []
         maximum = max(1, int(ctx.config.get("max_cases", 32)))
@@ -86,7 +153,6 @@ class GepaAnalyze(AnalyzeOperator):
         usable = cases[:maximum]
         records = [reflective_record(case, field_limit) for case in usable]
         dataset = {name: records for name in components}
-        root = ctx.run_dir / "analyze" / "evidence"
         _write_json(root / "reflective_dataset.json", dataset)
         _write_json(root / "raw_traces.json", usable)
         component_evidence: dict[str, dict[str, Any]] = {}
@@ -118,6 +184,7 @@ class GepaAnalyze(AnalyzeOperator):
         _write_json(root / "metrics.json", metrics)
         manifest = {
             "analyze_operator": "gepa",
+            "mode": "reflective",
             "source": "rollout/cases.json",
             "components": components,
             "component_evidence": component_evidence,
@@ -165,6 +232,7 @@ class GepaAnalyze(AnalyzeOperator):
         return AnalyzeResult(
             summary={
                 "operator": "gepa",
+                "mode": "reflective",
                 "cases": len(cases),
                 "usable_cases": len(usable),
                 "components": list(components),
