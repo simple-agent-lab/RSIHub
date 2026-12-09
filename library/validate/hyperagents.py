@@ -10,7 +10,9 @@ from evolve.frozen.config import Config
 from evolve.frozen.interfaces import ValidateOperator, ValidateResult
 
 CONFIG = Config({})
-_IGNORED_DIRS = frozenset({".git", ".venv", "__pycache__"})
+_IGNORED_DIRS = frozenset(
+    {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis"}
+)
 
 
 def _python_files(root: Path) -> list[Path]:

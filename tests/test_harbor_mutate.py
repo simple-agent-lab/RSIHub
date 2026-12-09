@@ -1653,6 +1653,43 @@ def test_install_bundle_ignores_new_root_virtual_environment(tmp_path: Path) -> 
     assert not (checkout / ".venv").exists()
 
 
+def test_install_bundle_ignores_ephemeral_tool_caches_without_gitignore(tmp_path: Path) -> None:
+    checkout, run_dir = _checkout(tmp_path)
+    runner = _harbor_runner_module()
+    surface = runner.load_surface_policy(checkout)
+    bundle = runner._prepare_bundle(checkout, _ctx(checkout, run_dir), ["target"], surface)
+    returned = tmp_path / "returned"
+    shutil.copytree(bundle.workspace, returned)
+    (returned / "target" / "agent.py").write_text("print('child')\n")
+    # Tool caches at workspace root (outside surface) and inside editable roots
+    for cache_file in (
+        returned / ".ruff_cache" / "0.17.6" / "cache",
+        returned / ".ruff_cache" / "CACHEDIR.TAG",
+        returned / ".pytest_cache" / "v" / "cache" / "nodeids",
+        returned / ".mypy_cache" / "3.12" / "meta.json",
+        returned / ".hypothesis" / "constants" / "entry",
+        returned / ".coverage",
+        returned / ".coverage.worker1",
+        returned / "target" / ".ruff_cache" / "0.17.6" / "cache",
+        returned / "target" / "__pycache__" / "agent.cpython-312.pyc",
+        returned / "target" / "agent.pyo",
+    ):
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text("ephemeral\n")
+
+    try:
+        changed = runner._install_bundle(checkout, returned, bundle, "gen/0", surface)
+    finally:
+        shutil.rmtree(bundle.staging, ignore_errors=True)
+
+    assert changed == ["target/agent.py"]
+    assert (checkout / "target" / "agent.py").read_text() == "print('child')\n"
+    assert not (checkout / ".ruff_cache").exists()
+    assert not (checkout / "target" / ".ruff_cache").exists()
+    assert not (checkout / "target" / "__pycache__").exists()
+    assert not (checkout / "target" / "agent.pyo").exists()
+
+
 def test_agent_output_prefers_preserved_model_response_over_post_submit_message(tmp_path: Path) -> None:
     agent = tmp_path / "trial" / "agent"
     agent.mkdir(parents=True)
