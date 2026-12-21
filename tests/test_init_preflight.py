@@ -1,8 +1,9 @@
 from pathlib import Path
 
-from conftest import FIXTURE_RECIPES, FIXTURE_SEEDS, run_evolve
+from conftest import FIXTURE_RECIPES, FIXTURE_SEEDS, run_evolve, write_tb20_dataset
 
 SMOKE_RECIPE = str(FIXTURE_RECIPES / "hill_climb-smoke" / "evolve.yaml")
+GEPA_LOCAL_RECIPE = str(FIXTURE_RECIPES / "gepa-local-smoke")
 DUMMY_SEED = str(FIXTURE_SEEDS / "dummy")
 TASKS_LOCAL = FIXTURE_RECIPES.parent / "tasks-local"
 
@@ -94,7 +95,8 @@ def test_preflight_rejects_initialized_workspace(tmp_path: Path) -> None:
 
 
 def test_preflight_default_recipe_needs_no_external_seed(tmp_path: Path) -> None:
-    result = run_evolve("preflight", str(tmp_path / "ws"), "--dataset", str(TASKS_LOCAL))
+    tb20 = write_tb20_dataset(tmp_path / "tb20-tasks", harbor_valid=True)
+    result = run_evolve("preflight", str(tmp_path / "ws"), "--dataset", str(tb20))
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "gepa" in result.stdout
@@ -119,7 +121,7 @@ def test_preflight_accepts_builtin_dsh_seed_for_hyperagents_dsh(tmp_path: Path) 
 
 
 def test_preflight_blocks_harbor_rollout_without_local_dataset(tmp_path: Path) -> None:
-    result = run_evolve("preflight", str(tmp_path / "ws"), "--recipe", "gepa_local")
+    result = run_evolve("preflight", str(tmp_path / "ws"), "--recipe-path", GEPA_LOCAL_RECIPE)
 
     assert result.returncode == 1
     assert "harbor rollout" in result.stdout
@@ -136,8 +138,8 @@ def test_preflight_rejects_dataset_harbor_cannot_discover(tmp_path: Path) -> Non
     result = run_evolve(
         "preflight",
         str(tmp_path / "ws"),
-        "--recipe",
-        "gepa_local",
+        "--recipe-path",
+        GEPA_LOCAL_RECIPE,
         "--dataset",
         str(dataset),
     )
@@ -150,8 +152,8 @@ def test_preflight_accepts_valid_local_task_dataset(tmp_path: Path) -> None:
     result = run_evolve(
         "preflight",
         str(tmp_path / "ws"),
-        "--recipe",
-        "gepa_local",
+        "--recipe-path",
+        GEPA_LOCAL_RECIPE,
         "--dataset",
         str(TASKS_LOCAL),
     )
@@ -164,7 +166,7 @@ def test_preflight_accepts_valid_local_task_dataset(tmp_path: Path) -> None:
 def test_preflight_accepts_valid_harbor_task_as_dataset_root(tmp_path: Path) -> None:
     import yaml
 
-    config = yaml.safe_load((Path(__file__).parents[1] / "recipes/gepa_local/evolve.yaml").read_text())
+    config = yaml.safe_load((FIXTURE_RECIPES / "gepa-local-smoke" / "evolve.yaml").read_text())
     config["evaluator"]["split"] = {"train": 1.0, "gate": 0.0, "sealed": 0.0, "seed": 0}
     recipe_dir = tmp_path / "recipe"
     recipe_dir.mkdir()

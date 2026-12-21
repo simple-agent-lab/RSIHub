@@ -202,7 +202,9 @@ def test_split_cli_limits_explicit_task_file(tmp_path: Path) -> None:
 
 
 def test_init_dataset_option_freezes_local_harbor_tasks(tmp_path: Path) -> None:
-    dataset = _dataset(tmp_path / "tasks")
+    from conftest import write_tb20_dataset
+
+    dataset = write_tb20_dataset(tmp_path / "tasks")
     workspace = tmp_path / "workspace"
 
     result = run_evolve(
@@ -224,7 +226,7 @@ def test_init_dataset_option_freezes_local_harbor_tasks(tmp_path: Path) -> None:
     assert pin["source"] == "local"
     assert pin["digest"] == manifest["dataset_identity"]["digest"]
     assert pin["members"] == sorted(name for members in manifest["tasks"].values() for name in members)
-    assert sum(len(manifest["tasks"][name]) for name in ("train", "gate", "sealed")) == 10
+    assert sum(len(manifest["tasks"][name]) for name in ("train", "gate", "sealed")) == 89
 
 
 def test_init_full_task_scope_freezes_every_task_without_partition(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import FIXTURE_SEEDS, git, write_locked_miniswe_seed
+from conftest import FIXTURE_SEEDS, git, write_locked_miniswe_seed, write_tb20_dataset
 
 from evolve.archive import append_evaluation_record
 from evolve.evaluation import (
@@ -38,15 +38,6 @@ DIAGNOSTIC_KEYS = {
 }
 
 
-def _dataset(root: Path) -> Path:
-    root.mkdir()
-    for index in range(10):
-        task = root / f"task-{index}"
-        task.mkdir()
-        (task / "task.toml").write_text(f'version = "1.0"\nname = "task-{index}"\n')
-    return root
-
-
 @pytest.mark.parametrize(
     ("recipe", "external_seed"),
     [("aevolve", False), ("ahe", True), ("gepa", False), ("hyperagents", True)],
@@ -57,7 +48,7 @@ def test_partner_recipes_share_receipt_feedback_sdk_and_report_diagnostics(
     recipe: str,
     external_seed: bool,
 ) -> None:
-    dataset = _dataset(tmp_path / "tasks")
+    dataset = write_tb20_dataset(tmp_path / "tasks")
     seed = write_locked_miniswe_seed(tmp_path / "miniswe-seed") if external_seed else FIXTURE_SEEDS / "dummy"
     workspace = tmp_path / f"workspace-{recipe}"
     monkeypatch.setenv("EVOLVE_HOME", str(tmp_path / "home"))

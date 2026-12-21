@@ -6,7 +6,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import fixture_recipe_config, generated_workspace_uv_env, run_evolve, write_locked_miniswe_seed
+from conftest import (
+    TB20_FULL_RECIPES,
+    fixture_recipe_config,
+    generated_workspace_uv_env,
+    run_evolve,
+    tb20_full_names,
+    write_locked_miniswe_seed,
+)
 
 from evolve.config import (
     RECIPE_NAMES,
@@ -24,31 +31,34 @@ CANDIDATE = "evolve.integrations.harbor.miniswe_candidate:CandidateMiniSweAgent"
 OPTIONAL_INTEGRATIONS = {
     "evolve.integrations.harbor.codex_candidate",
     "evolve.integrations.harbor.isolated_candidate",
+    "evolve.integrations.harbor.local_auto_agent",
     "evolve.integrations.harbor.miniswe_task_file",
 }
+OPTIONAL_SEEDS = {"local-smoke"}
 FILE_TASK = "evolve.integrations.harbor.miniswe_task_file:InstalledMiniSweAgent"
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 CASES = {
     "hill_climb": ("external", CANDIDATE, "codex"),
     "aevolve": ("codex", "target.agent:HarborAgent", "codex"),
+    "aevolve_miniswe": ("external", CANDIDATE, "codex"),
     "ahe": ("external", CANDIDATE, "codex"),
     "ahe_codex": ("codex", "target.agent:HarborAgent", "codex"),
     "gepa": ("codex", "target.agent:HarborAgent", "codex"),
-    "hyperagents": ("external", CANDIDATE, "codex"),
-    "hyperagents_tbench_full": ("external", CANDIDATE, FILE_TASK),
+    "gepa_miniswe": ("external", CANDIDATE, "codex"),
+    "hyperagents": ("external", CANDIDATE, FILE_TASK),
     "hill_climb_codex": ("codex", "target.agent:HarborAgent", "codex"),
     "hyperagents_codex": ("codex", "target.agent:HarborAgent", "codex"),
-    "hyperagents_codex_tbench_full": ("codex", "target.agent:HarborAgent", "codex"),
 }
 MINISWE_REVISION = "388da74aad620a384ab47669b17c52133e30e7c3"
 
 
-def _local_dataset(root: Path, count: int = 10) -> Path:
+def _local_dataset(root: Path, recipe: str = "", count: int = 10) -> Path:
     root.mkdir()
-    for index in range(count):
-        task = root / f"task-{index}"
+    names = tb20_full_names() if recipe in TB20_FULL_RECIPES else [f"task-{index}" for index in range(count)]
+    for name in names:
+        task = root / name
         task.mkdir()
-        (task / "task.toml").write_text(f'version = "1.0"\nname = "task-{index}"\n')
+        (task / "task.toml").write_text(f'version = "1.0"\nname = "{name}"\n')
     return root
 
 
@@ -406,7 +416,7 @@ def test_dataset_override_preserves_recipe_target_and_integrations(
         InitOptions(
             workspace=workspace,
             recipe=recipe,
-            dataset=str(_local_dataset(tmp_path / "tasks")),
+            dataset=str(_local_dataset(tmp_path / "tasks", recipe)),
         )
     )
 
@@ -454,7 +464,7 @@ def test_every_production_resource_has_a_supported_consumer() -> None:
     }
 
     assert evaluator_scaffolds == engines
-    assert seeds == builtin_seeds
+    assert seeds == builtin_seeds | OPTIONAL_SEEDS
     configured_integrations = {ref.split(":", 1)[0] for ref in agent_refs if ref.startswith("evolve.integrations.")}
     assert integration_modules == configured_integrations | OPTIONAL_INTEGRATIONS
 

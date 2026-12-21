@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from harbor.models.registry import DatasetMetadata
-from harbor.models.task.id import PackageTaskId
+from harbor.models.task.id import GitTaskId, PackageTaskId
 
 from evolve import evaluation as evaluation_package
 from evolve.archive import merged_rows as mechanism_merged_rows
@@ -24,23 +24,51 @@ from evolve.workspace import init_workspace as create_workspace
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_RECIPES = ROOT / "tests" / "fixtures" / "recipes"
 FIXTURE_SEEDS = ROOT / "tests" / "fixtures" / "seeds"
-UV_SOURCE_RECIPES = {"ahe", "hill_climb", "hyperagents", "hyperagents_tbench_full"}
+UV_SOURCE_RECIPES = {"aevolve_miniswe", "ahe", "gepa_miniswe", "hill_climb", "hyperagents"}
+TB20_FULL_RECIPES = {
+    "aevolve",
+    "aevolve_miniswe",
+    "ahe",
+    "ahe_codex",
+    "gepa",
+    "gepa_miniswe",
+    "hill_climb",
+    "hill_climb_codex",
+    "hyperagents",
+    "hyperagents_codex",
+}
+
+
+def tb20_full_names() -> list[str]:
+    reference = json.loads((ROOT / "docs/data/terminal-bench-2.0-split.json").read_text())
+    return sorted(name for names in reference["tasks"].values() for name in names)
 
 
 class _FixtureRegistryClient:
     async def get_dataset_metadata(self, name: str) -> DatasetMetadata:
         dataset_name, _, requested_version = name.partition("@")
-        return DatasetMetadata(
-            name=dataset_name,
-            version=requested_version or "test-v1",
-            task_ids=[
+        if name == "terminal-bench@2.0":
+            task_ids: list[GitTaskId | PackageTaskId] = [
+                GitTaskId(
+                    git_url="https://example.invalid/terminal-bench.git",
+                    git_commit_id=f"{index:040x}",
+                    path=Path(task_name),
+                )
+                for index, task_name in enumerate(tb20_full_names())
+            ]
+        else:
+            task_ids = [
                 PackageTaskId(
                     org="fixture",
                     name=f"task-{index}",
                     ref=f"sha256:{index:064x}",
                 )
                 for index in range(100)
-            ],
+            ]
+        return DatasetMetadata(
+            name=dataset_name,
+            version=requested_version or "test-v1",
+            task_ids=task_ids,
         )
 
 
@@ -165,8 +193,27 @@ def write_identity_dataset(root: Path, count: int = 10) -> Path:
     return root
 
 
+def write_tb20_dataset(root: Path, *, harbor_valid: bool = False) -> Path:
+    root.mkdir()
+    for name in tb20_full_names():
+        task = root / name
+        task.mkdir()
+        (task / "task.toml").write_text(f'version = "1.0"\nname = "{name}"\n')
+        if harbor_valid:
+            (task / "instruction.md").write_text(f"Solve {name}.\n")
+            (task / "environment").mkdir()
+            tests = task / "tests"
+            tests.mkdir()
+            (tests / "test.sh").write_text("#!/bin/sh\nexit 0\n")
+    return root
+
+
 def init_recipe_with_local_inputs(tmp_path: Path, recipe: str) -> Path:
-    dataset = write_identity_dataset(tmp_path / f"{recipe}-tasks", count=100)
+    dataset = (
+        write_tb20_dataset(tmp_path / f"{recipe}-tasks")
+        if recipe in TB20_FULL_RECIPES
+        else write_identity_dataset(tmp_path / f"{recipe}-tasks", count=100)
+    )
     seed = write_locked_miniswe_seed(tmp_path / f"{recipe}-seed") if recipe in UV_SOURCE_RECIPES else None
     workspace = tmp_path / f"workspace-{recipe}"
     create_workspace(
@@ -314,6 +361,7 @@ def init_miniswe_workspace(tmp_path: Path, experiment: str = "miniswe-experiment
     workspace = tmp_path / experiment
     evolve_home = tmp_path / "evolve-home"
     seed = write_locked_miniswe_seed(tmp_path / "miniswe-seed")
+    dataset = write_tb20_dataset(tmp_path / "miniswe-tasks")
     result = run_evolve(
         "init",
         str(workspace),
@@ -321,6 +369,8 @@ def init_miniswe_workspace(tmp_path: Path, experiment: str = "miniswe-experiment
         "hill_climb",
         "--seed",
         str(seed),
+        "--dataset",
+        str(dataset),
         env={"EVAL_STUB": "1", "EVOLVE_HOME": str(evolve_home)},
     )
     assert result.returncode == 0, result.stderr

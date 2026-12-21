@@ -88,6 +88,8 @@ def build_model(config):
         nested_kwargs["include"] = include
         configured_session_id = os.environ.get("EVOLVE_SESSION_ID", "")
         session_id = configured_session_id if configured_session_id.strip() else ""
+        if session_id == "auto":
+            session_id = f"evolve-{uuid.uuid4().hex}"
         cache_key = session_id or f"evolve-{uuid.uuid4().hex}"
         nested_kwargs["prompt_cache_key"] = cache_key
         if session_id:
@@ -103,6 +105,7 @@ def build_model(config):
 
 EVOLVED_CONTEXT_SETUP = r"""
 import json
+import os
 from pathlib import Path
 
 import yaml
@@ -173,9 +176,24 @@ def _load_evolved_context(source_dir):
 
 def _apply_evolved_context(agent_kwargs, source_dir):
     context, stats = _load_evolved_context(source_dir)
-    if context:
+    sections = [context] if context else []
+    drafts_dir = os.environ.get("EVOLVE_SKILL_DRAFTS_DIR", "").strip()
+    if drafts_dir:
+        try:
+            Path(drafts_dir).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        sections.append(
+            "## Optional Skill Drafts (Training Rollout Only)\n\n"
+            "If you discover a concise, reusable technique or debugging workflow while solving this task, "
+            f"you may optionally write a short markdown draft to `{drafts_dir}/<slug>.md` "
+            "(also available via `$EVOLVE_SKILL_DRAFTS_DIR`). "
+            "Keep drafts general (no task-specific answers or secrets) and never let drafting delay finishing the task."
+        )
+    combined = "\n\n".join(sections)
+    if combined:
         system_template = str(agent_kwargs.get("system_template") or "").rstrip()
-        agent_kwargs["system_template"] = f"{system_template}\n\n{context}\n"
+        agent_kwargs["system_template"] = f"{system_template}\n\n{combined}\n"
     return stats
 """.strip()
 
@@ -461,6 +479,8 @@ class CandidateMiniSweAgent(MiniSweAgent):
             "UV_OFFLINE": self._get_env("UV_OFFLINE") or "1",
             "UV_PYTHON_INSTALL_DIR": self._get_env("UV_PYTHON_INSTALL_DIR") or UV_PYTHON_INSTALL_DIR,
         }
+        if python := self._get_env("UV_PYTHON"):
+            env["UV_PYTHON"] = python
         env.update(self._proxy_env())
         return env
 
@@ -531,6 +551,9 @@ class CandidateMiniSweAgent(MiniSweAgent):
         session_id = self._get_env("EVOLVE_SESSION_ID") or ""
         if session_id.strip():
             env["EVOLVE_SESSION_ID"] = session_id
+        drafts_dir = (self._get_env("EVOLVE_SKILL_DRAFTS_DIR") or "").strip()
+        if drafts_dir:
+            env["EVOLVE_SKILL_DRAFTS_DIR"] = drafts_dir
         return env
 
 

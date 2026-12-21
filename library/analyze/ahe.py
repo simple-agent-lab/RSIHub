@@ -16,7 +16,7 @@ from evolve.agent import AgentCommandError
 from evolve.archive import archive_path, merged_rows
 from evolve.config import operator_blocks, operator_runtime_config
 from evolve.frozen import sdk
-from evolve.frozen.config import Config, integer, number, string
+from evolve.frozen.config import Config, boolean, integer, number, string
 from evolve.frozen.config import object as object_field
 from evolve.frozen.interfaces import AnalyzeOperator, AnalyzeResult, OperatorContext
 from evolve.integrations.harbor._agent_roles import uses_miniswe_submission
@@ -24,9 +24,10 @@ from library._shared.runners import run_readonly_agent
 
 
 def _positive_timeout(config: dict[str, object]) -> None:
-    timeout = config.get("timeout_per_task")
-    if timeout is not None and float(timeout) <= 0:
-        raise ValueError("timeout_per_task must be positive")
+    for key in ("timeout_per_task", "synthesis_timeout_s"):
+        timeout = config.get(key)
+        if timeout is not None and float(timeout) <= 0:
+            raise ValueError(f"{key} must be positive")
 
 
 CONFIG = Config(
@@ -40,6 +41,16 @@ CONFIG = Config(
         "debugger_agent_kwargs": object_field(additional_properties=True),
         "field_limit": integer(default=2000, minimum=1),
         "pass_threshold": number(default=1.0),
+        "history_source": string(
+            choices=("archive", "rollouts", "auto"),
+            description="Source for Best Ever and Task Stability ('archive', 'rollouts' for train-only isolation, or 'auto').",
+        ),
+        "synthesize_overview": boolean(
+            description="Run one read-only cross-task LLM synthesis pass to cluster root causes into overview.md.",
+        ),
+        "synthesis_timeout_s": number(
+            description="Timeout in seconds for the optional cross-task LLM synthesis step.",
+        ),
         "agent": string(),
         "agent_kwargs": object_field(additional_properties=True),
         "model": string(),
@@ -54,10 +65,13 @@ ARTIFACTS = [
     "analyze/feedback.md",
     "analyze/analysis/overview.md",
     "analyze/analysis/change_evaluation.json",
+    "analyze/analysis/history_analysis.json",
     "analyze/evidence/selected.md",
     "analyze/evidence/overview.json",
     "analyze/evidence/cases.jsonl",
 ]
+SYNTHESIS_EVIDENCE_PATH = "/app/task/inputs/synthesis-input.json"
+SYNTHESIS_RESPONSE_FILE = "ahe-debugger-response.md"
 COLLECTION_LIMIT = 32
 MAX_NESTING = 6
 EXPANSION_FACTOR = 8
@@ -597,17 +611,47 @@ def _canonical_task_reference(task: object, observed_tasks: set[str]) -> str:
     return matches[0] if len(matches) == 1 else reference
 
 
+def _generation_number(genid: object) -> int | None:
+    match = re.match(r"(\d+)", str(genid or "").strip())
+    return int(match.group(1)) if match else None
+
+
+def _read_json_dict(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def _change_evaluation(
     ctx: OperatorContext,
     cases: list[Case],
     field_limit: int,
     pass_threshold: float,
+    *,
+    history_analysis: Case | None = None,
 ) -> Case:
+    best_ever = history_analysis.get("best_ever") if isinstance(history_analysis, dict) else None
     if ctx.parent in (None, "0"):
+        after = _task_outcomes(cases, pass_threshold)
+        comparable = sum(v in {"pass", "fail"} for v in after.values())
+        parent_score = round(sum(v == "pass" for v in after.values()) / comparable, 6) if comparable else None
         return {
             "status": "baseline",
             "manifest": None,
             "transitions": {},
+            "net_transitions": {"fail_to_pass": 0, "pass_to_fail": 0, "net_delta": 0},
+            "has_harmful_change": False,
+            "after_auto_rollback": False,
+            "baseline_genid": None,
+            "baseline_rollout_genid": None,
+            "baseline_score": None,
+            "parent_score": parent_score,
+            "score_delta": None,
+            "best_ever": best_ever,
             "prediction_results": {},
             "risk_results": {},
             "change_evaluations": [],
@@ -615,7 +659,33 @@ def _change_evaluation(
             "summary": "baseline generation",
         }
     prior_run = ctx.workspace / "runs" / f"gen-{ctx.parent}"
-    prior_raw, error = _load_cases(prior_run / "rollout" / "cases.json")
+    prior_rollback = _read_json_dict(prior_run / "mutate" / "rollback.json")
+    after_auto_rollback = False
+    baseline_genid: str | None = None
+    baseline_rollout_genid = str(ctx.parent)
+    baseline_cases_path = prior_run / "rollout" / "cases.json"
+    if (
+        isinstance(prior_rollback, dict)
+        and prior_rollback.get("rolled_back") is True
+        and prior_rollback.get("base_rollout_genid")
+    ):
+        candidate_base_genid = str(prior_rollback["base_rollout_genid"])
+        candidate_base_path = ctx.workspace / "runs" / f"gen-{candidate_base_genid}" / "rollout" / "cases.json"
+        if candidate_base_path.is_file():
+            baseline_cases_path = candidate_base_path
+            baseline_rollout_genid = candidate_base_genid
+            baseline_genid = str(prior_rollback.get("to_base") or "") or None
+            after_auto_rollback = True
+    if baseline_genid is None:
+        prior_parents = _read_json_dict(prior_run / "select" / "parents.json")
+        if (
+            isinstance(prior_parents, dict)
+            and isinstance(prior_parents.get("parents"), list)
+            and prior_parents["parents"]
+        ):
+            baseline_genid = str(prior_parents["parents"][0])
+
+    prior_raw, error = _load_cases(baseline_cases_path)
     if error:
         raise RuntimeError(error)
     manifest_path = prior_run / "mutate" / "change_manifest.json"
@@ -675,11 +745,35 @@ def _change_evaluation(
         for task, transition in transitions.items()
         if transition == "pass_to_fail" and task not in predicted and task not in risks
     ]
+    n_fail_to_pass = sum(t == "fail_to_pass" for t in transitions.values())
+    n_pass_to_fail = sum(t == "pass_to_fail" for t in transitions.values())
+    net_delta = n_fail_to_pass - n_pass_to_fail
+    before_comp = sum(v in {"pass", "fail"} for v in before.values())
+    after_comp = sum(v in {"pass", "fail"} for v in after.values())
+    baseline_score = round(sum(v == "pass" for v in before.values()) / before_comp, 6) if before_comp else None
+    parent_score = round(sum(v == "pass" for v in after.values()) / after_comp, 6) if after_comp else None
+    score_delta = (
+        round(parent_score - baseline_score, 6) if (parent_score is not None and baseline_score is not None) else None
+    )
+    has_harmful = any(item["verdict"] == "HARMFUL" for item in evaluations)
     summary = ", ".join(f"{item['change_id']}: {item['verdict']}" for item in evaluations)
     return {
         "status": "evaluated",
         "manifest": str(manifest_path) if manifest else None,
         "transitions": transitions,
+        "net_transitions": {
+            "fail_to_pass": n_fail_to_pass,
+            "pass_to_fail": n_pass_to_fail,
+            "net_delta": net_delta,
+        },
+        "has_harmful_change": has_harmful,
+        "after_auto_rollback": after_auto_rollback,
+        "baseline_genid": baseline_genid,
+        "baseline_rollout_genid": baseline_rollout_genid,
+        "baseline_score": baseline_score,
+        "parent_score": parent_score,
+        "score_delta": score_delta,
+        "best_ever": best_ever,
         "prediction_results": {
             task: "confirmed" if transitions.get(task) == "fail_to_pass" else "not_confirmed"
             for task in sorted(predicted)
@@ -720,24 +814,7 @@ def _task_vector_outcome(task: Case, pass_threshold: float) -> str:
     return "exception"
 
 
-def _archive_analysis(ctx: OperatorContext) -> Case:
-    pass_threshold = _pass_threshold(ctx.config.get("pass_threshold", 1.0))
-    rows = [
-        row
-        for row in merged_rows(archive_path(ctx.workspace))
-        if row.get("selection_eligible") is True and isinstance(row.get("task_vector"), dict)
-    ]
-    scored = [
-        row for row in rows if isinstance(row.get("score"), (int, float)) and not isinstance(row.get("score"), bool)
-    ]
-    best = max(scored, key=lambda row: float(row["score"]), default=None)
-    histories: dict[str, list[str]] = {}
-    for row in rows:
-        tasks = _dict(_dict(row.get("task_vector")).get("tasks"))
-        for task_name, task in tasks.items():
-            if isinstance(task, dict):
-                histories.setdefault(str(task_name), []).append(_task_vector_outcome(task, pass_threshold))
-
+def _compute_stability(histories: dict[str, list[str]]) -> dict[str, list[str]]:
     stability: dict[str, list[str]] = {
         "stable_pass": [],
         "stable_fail": [],
@@ -758,22 +835,347 @@ def _archive_analysis(ctx: OperatorContext) -> Case:
             stability["stable_fail"].append(task_name)
     for tasks in stability.values():
         tasks.sort()
+    return stability
+
+
+def _archive_analysis(ctx: OperatorContext) -> Case:
+    pass_threshold = _pass_threshold(ctx.config.get("pass_threshold", 1.0))
+    rows = [
+        row
+        for row in merged_rows(archive_path(ctx.workspace))
+        if row.get("selection_eligible") is True and isinstance(row.get("task_vector"), dict)
+    ]
+    scored = [
+        row for row in rows if isinstance(row.get("score"), (int, float)) and not isinstance(row.get("score"), bool)
+    ]
+    best = max(scored, key=lambda row: float(row["score"]), default=None)
+    histories: dict[str, list[str]] = {}
+    for row in rows:
+        tasks = _dict(_dict(row.get("task_vector")).get("tasks"))
+        for task_name, task in tasks.items():
+            if isinstance(task, dict):
+                histories.setdefault(str(task_name), []).append(_task_vector_outcome(task, pass_threshold))
+
     return {
+        "source": "archive",
         "best_ever": ({"genid": str(best["genid"]), "score": float(best["score"])} if best is not None else None),
-        "stability": stability,
+        "stability": _compute_stability(histories),
     }
 
 
-def _diagnosis_line(response: str) -> str:
+def _has_private_gate_split(checkout: Path, workspace: Path) -> bool:
+    for root in (checkout, workspace):
+        manifest = _read_json_dict(root / "evaluator" / "splits.json")
+        if not isinstance(manifest, dict):
+            continue
+        tasks = manifest.get("tasks")
+        if isinstance(tasks, dict) and isinstance(tasks.get("gate"), list) and len(tasks["gate"]) > 0:
+            return True
+    return False
+
+
+def _rollout_parent_lookup(workspace: Path) -> dict[str, str]:
+    """Map rollout genid -> evaluated parent genid without reading any Gate scores or task vectors."""
+    mapping: dict[str, str] = {}
+    arch = archive_path(workspace)
+    if arch.is_file():
+        for row in merged_rows(arch):
+            genid = str(row.get("genid") or "").strip()
+            parent = row.get("parent")
+            if genid and parent is not None and str(parent).strip():
+                mapping[genid] = str(parent).strip()
+    runs_dir = workspace / "runs"
+    if runs_dir.is_dir():
+        for parents_file in sorted(runs_dir.glob("gen-*/select/parents.json")):
+            gen_name = parents_file.parent.parent.name
+            if not gen_name.startswith("gen-"):
+                continue
+            run_genid = gen_name[4:]
+            payload = _read_json_dict(parents_file)
+            if isinstance(payload, dict) and isinstance(payload.get("parents"), list) and payload["parents"]:
+                mapping.setdefault(run_genid, str(payload["parents"][0]))
+    return mapping
+
+
+def _rollout_history_analysis(
+    ctx: OperatorContext,
+    current_cases: list[Case],
+    field_limit: int,
+    pass_threshold: float,
+) -> Case:
+    """Build Best Ever and Task Stability exclusively from historical Train rollouts (zero Gate leakage)."""
+    current_gen_num = _generation_number(ctx.genid)
+    parent_by_run = _rollout_parent_lookup(ctx.workspace)
+    parent_by_run[str(ctx.genid)] = str(ctx.parent or "0")
+
+    entries: list[tuple[int, str, str, list[Case]]] = []
+    runs_dir = ctx.workspace / "runs"
+    seen_current = False
+    if runs_dir.is_dir():
+        for cases_path in sorted(runs_dir.glob("gen-*/rollout/cases.json")):
+            gen_name = cases_path.parent.parent.name
+            if not gen_name.startswith("gen-"):
+                continue
+            run_genid = gen_name[4:]
+            gen_num = _generation_number(run_genid)
+            if gen_num is None:
+                continue
+            if current_gen_num is not None and gen_num > current_gen_num:
+                continue
+            if run_genid == str(ctx.genid):
+                seen_current = True
+                norm_cases = current_cases
+            else:
+                raw_cases, err = _load_cases(cases_path)
+                if err or not raw_cases:
+                    continue
+                norm_cases = [_normalize(case, field_limit) for case in raw_cases]
+            evaluated_genid = parent_by_run.get(run_genid) or str(max(0, gen_num - 1))
+            entries.append((gen_num, run_genid, evaluated_genid, norm_cases))
+    if not seen_current:
+        entries.append((current_gen_num or 0, str(ctx.genid), str(ctx.parent or "0"), current_cases))
+    entries.sort(key=lambda item: (item[0], item[1]))
+
+    histories: dict[str, list[str]] = {}
+    generations: list[dict[str, Any]] = []
+    current_parent_entry: dict[str, Any] | None = None
+
+    for gen_num, run_genid, evaluated_genid, norm_cases in entries:
+        outcomes = _task_outcomes(norm_cases, pass_threshold)
+        for task_name, outcome in outcomes.items():
+            histories.setdefault(task_name, []).append(outcome if outcome in {"pass", "fail"} else "exception")
+        comparable = sum(outcome in {"pass", "fail"} for outcome in outcomes.values())
+        passed = sum(outcome == "pass" for outcome in outcomes.values())
+        score = round(passed / comparable, 6) if comparable > 0 else None
+        record = {
+            "genid": evaluated_genid,
+            "rollout_genid": run_genid,
+            "rollout_gen_num": gen_num,
+            "score": score,
+            "passed": passed,
+            "comparable": comparable,
+        }
+        generations.append(record)
+        if run_genid == str(ctx.genid):
+            current_parent_entry = record
+
+    scored = [entry for entry in generations if entry["score"] is not None]
+    best = max(
+        scored,
+        key=lambda entry: (float(entry["score"]), int(entry["passed"]), -int(entry["rollout_gen_num"])),
+        default=None,
+    )
+    best_ever = (
+        {
+            "genid": str(best["genid"]),
+            "rollout_genid": str(best["rollout_genid"]),
+            "score": float(best["score"]),
+            "passed": int(best["passed"]),
+            "comparable": int(best["comparable"]),
+        }
+        if best is not None
+        else None
+    )
+    return {
+        "source": "rollouts",
+        "best_ever": best_ever,
+        "current_parent": current_parent_entry,
+        "generations": generations,
+        "stability": _compute_stability(histories),
+    }
+
+
+def _history_analysis(
+    ctx: OperatorContext,
+    checkout: Path,
+    current_cases: list[Case],
+    field_limit: int,
+    pass_threshold: float,
+) -> Case:
+    source = str(ctx.config.get("history_source") or "archive")
+    if source == "auto":
+        source = "rollouts" if _has_private_gate_split(checkout, ctx.workspace) else "archive"
+    if source == "rollouts":
+        return _rollout_history_analysis(ctx, current_cases, field_limit, pass_threshold)
+    return _archive_analysis(ctx)
+
+
+_KNOWN_HEADINGS = (
+    "ROOT CAUSE:",
+    "FAILURE POINT:",
+    "WHAT SHOULD HAVE BEEN DONE:",
+    "GENERAL LESSON:",
+    "PASS VS FAIL:",
+    "KEY STRATEGY:",
+    "SUCCESS FACTORS:",
+    "REUSABLE PATTERN:",
+    "FRAGILITY RISK:",
+    "ANALYSIS UNAVAILABLE:",
+    "TRACE EVIDENCE:",
+    "NEXT ACTION:",
+)
+
+
+def _strip_heading_markup(line: str) -> str:
+    cleaned = line.strip()
+    cleaned = re.sub(r"^#+\s*", "", cleaned)
+    cleaned = cleaned.strip("*_` ").strip()
+    return cleaned
+
+
+def _match_heading(line: str) -> tuple[str | None, str]:
+    cleaned = _strip_heading_markup(line)
+    upper = cleaned.upper()
+    for heading in _KNOWN_HEADINGS:
+        if upper.startswith(heading):
+            remainder = cleaned[len(heading) :].lstrip("*_`: ").strip()
+            return heading, remainder
+    return None, ""
+
+
+def _diagnosis_line(response: str, mode: str = "debug") -> str:
     lines = [line.strip() for line in response.splitlines() if line.strip()]
-    for heading in ("ROOT CAUSE:", "FAILURE POINT:"):
-        for line in lines:
-            if line.upper().startswith(heading) and line[len(heading) :].strip():
-                return line
-    return lines[0] if lines else "(empty debugger response)"
+    if not lines:
+        return "(empty debugger response)"
+    priorities = (
+        ("KEY STRATEGY:", "REUSABLE PATTERN:", "SUCCESS FACTORS:", "FRAGILITY RISK:")
+        if mode == "summary"
+        else ("ROOT CAUSE:", "FAILURE POINT:", "GENERAL LESSON:", "ANALYSIS UNAVAILABLE:")
+    )
+    for target in priorities:
+        for index, line in enumerate(lines):
+            heading, remainder = _match_heading(line)
+            if heading != target:
+                continue
+            if remainder:
+                return f"{target} {_clip(remainder, 240)}"
+            collected: list[str] = []
+            for follow in lines[index + 1 :]:
+                next_heading, _ = _match_heading(follow)
+                if next_heading is not None or follow.startswith("#"):
+                    break
+                collected.append(follow)
+                if sum(len(part) for part in collected) >= 240:
+                    break
+            if collected:
+                return f"{target} {_clip(' '.join(collected), 240)}"
+    for line in lines:
+        heading, remainder = _match_heading(line)
+        if heading is None or remainder:
+            return _clip(line, 240)
+    return _clip(lines[0], 240)
 
 
-def _reports(root: Path, results: list[DebuggerResult], archive_analysis: Case) -> tuple[str, list[str]]:
+_SYNTHESIS_PROMPT = """You are the AHE cross-task debugger synthesizer.
+Read the structured per-task debugger findings, change attribution, and task stability from `{evidence_path}`.
+
+Produce a concise Markdown synthesis (under 500 words) with EXACTLY these sections:
+## Cross-Task Root-Cause Clusters
+Group recurring failures and timeouts into 2-5 harness-level failure patterns, citing the exact affected task names and root mechanisms.
+
+## Attribution & Regression Assessment
+Summarize whether the previous generation's edits worked (`change_evaluation`), call out any HARMFUL verdicts or unattributed regressions, and distinguish persistent failures (`stable_fail`) from flaky tasks (`unstable` / `possibly_unstable`).
+
+## Top Recommended Harness Actions
+Rank 1-3 highest-leverage, generalizable harness fixes (specifying the target component level: prompt, tool usage, execution loop, timeout/output handling, or error recovery). Do NOT propose task-specific hacks or mention benchmark answers."""
+
+
+def _synthesis_runner_prompt(config: dict[str, Any]) -> str:
+    prompt = _SYNTHESIS_PROMPT.format(evidence_path=SYNTHESIS_EVIDENCE_PATH)
+    if not uses_miniswe_submission(config.get("agent")):
+        return prompt
+    return (
+        prompt + "\n\n# MiniSWE submission protocol\n\n"
+        "Every response must include a Bash tool call. Use Bash to inspect the mounted evidence as needed. "
+        f"Write the complete requested synthesis Markdown to `/logs/artifacts/{SYNTHESIS_RESPONSE_FILE}`, then finish "
+        "with a standalone Bash tool call that executes `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. Do not modify "
+        "the experiment workspace."
+    )
+
+
+def _synthesize_overview(
+    checkout: Path,
+    ctx: OperatorContext,
+    results: list[DebuggerResult],
+    history_analysis: Case,
+    change_evaluation: Case,
+) -> tuple[str | None, dict[str, Any], str | None]:
+    if ctx.config.get("synthesize_overview") is not True or not results:
+        return None, {}, None
+    debugger = ctx.config.get("debugger")
+    nested = debugger if isinstance(debugger, dict) else {}
+    timeout_s = float(
+        ctx.config.get("synthesis_timeout_s") or ctx.config.get("timeout_per_task") or nested.get("timeout_s") or 600
+    )
+    runner_config = _debugger_runner_config(checkout, ctx.config)
+    runner_ctx = replace(ctx, config=runner_config)
+    synthesis_payload = {
+        "history_source": history_analysis.get("source"),
+        "best_ever": history_analysis.get("best_ever"),
+        "current_parent": history_analysis.get("current_parent"),
+        "stability": history_analysis.get("stability"),
+        "change_evaluation": {
+            key: change_evaluation.get(key)
+            for key in (
+                "status",
+                "after_auto_rollback",
+                "baseline_genid",
+                "baseline_score",
+                "parent_score",
+                "score_delta",
+                "net_transitions",
+                "has_harmful_change",
+                "change_evaluations",
+                "unattributed_regressions",
+                "summary",
+            )
+            if key in change_evaluation
+        },
+        "failed_task_reports": [
+            {
+                "task_name": r.job.task_name,
+                "n_pass": r.job.n_pass,
+                "n_fail": r.job.n_fail,
+                "n_timeout": r.job.n_timeout,
+                "report": _clip(r.response, 2400),
+            }
+            for r in results
+            if r.job.mode == "debug"
+        ],
+        "passed_task_summaries": [
+            {
+                "task_name": r.job.task_name,
+                "summary": _diagnosis_line(r.response, mode="summary"),
+            }
+            for r in results
+            if r.job.mode == "summary"
+        ],
+    }
+    try:
+        agent_res = run_readonly_agent(
+            checkout,
+            _synthesis_runner_prompt(runner_config),
+            runner_ctx,
+            output_dir=ctx.run_dir / "analyze" / "debugger" / "_overview_synthesis",
+            job_name="ahe-overview-synthesis",
+            timeout_s=timeout_s,
+            input_files={"synthesis-input.json": json.dumps(synthesis_payload, indent=2, sort_keys=True) + "\n"},
+        )
+    except AgentCommandError as exc:
+        return None, dict(exc.usage), _clip(str(exc), 500)
+    text = agent_res.output.strip()
+    if not text:
+        return None, dict(agent_res.usage), "empty overview synthesis response"
+    return text, dict(agent_res.usage), None
+
+
+def _reports(
+    root: Path,
+    results: list[DebuggerResult],
+    archive_analysis: Case,
+    *,
+    synthesis: str | None = None,
+) -> tuple[str, list[str]]:
     detail_dir = root / "analysis" / "detail"
     detail_dir.mkdir(parents=True, exist_ok=True)
     details: list[str] = []
@@ -812,19 +1214,30 @@ def _reports(root: Path, results: list[DebuggerResult], archive_analysis: Case) 
         )
         artifacts.append(relative)
     lines = ["# AHE Debugger Overview", ""]
+    if synthesis:
+        (root / "analysis" / "synthesis.md").write_text(synthesis + "\n", encoding="utf-8")
+        artifacts.append("analyze/analysis/synthesis.md")
+        lines.extend(["## Cross-Task Synthesis", "", synthesis.strip(), ""])
     for mode, title in (("debug", "Failures and timeouts"), ("summary", "All-pass summaries")):
         lines.extend([f"## {title}", ""])
         matches = [result for result in results if result.job.mode == mode]
         lines.extend(
-            [f"- **{result.job.task_name}**: {_diagnosis_line(result.response)}" for result in matches] or ["- None"]
+            [f"- **{result.job.task_name}**: {_diagnosis_line(result.response, mode=mode)}" for result in matches]
+            or ["- None"]
         )
         lines.append("")
     best = archive_analysis.get("best_ever")
+    source_label = "train rollouts" if archive_analysis.get("source") == "rollouts" else "canonical archive"
     lines.extend(["## Best Ever", ""])
     if isinstance(best, dict):
-        lines.append(f"- generation {best.get('genid')}: score={best.get('score')}")
+        extra = (
+            f" ({best.get('passed')}/{best.get('comparable')}, source={source_label})"
+            if best.get("passed") is not None and best.get("comparable") is not None
+            else ""
+        )
+        lines.append(f"- generation {best.get('genid')}: score={best.get('score')}{extra}")
     else:
-        lines.append("- No eligible canonical evaluation yet")
+        lines.append(f"- No eligible evaluation yet (source={source_label})")
     lines.extend(["", "## Task Stability", ""])
     stability = _dict(archive_analysis.get("stability"))
     for key, label in (
@@ -861,17 +1274,38 @@ class AheAnalyze(AnalyzeOperator):
         evidence = root / "evidence"
         root.mkdir(parents=True, exist_ok=True)
         evidence.mkdir(parents=True, exist_ok=True)
-        rendered, detail_artifacts = _reports(root, results, _archive_analysis(ctx))
+        history_analysis = _history_analysis(ctx, checkout, cases, field_limit, pass_threshold)
+        _write_json(root / "analysis" / "history_analysis.json", history_analysis)
+        change_evaluation = _change_evaluation(
+            ctx,
+            cases,
+            field_limit,
+            pass_threshold,
+            history_analysis=history_analysis,
+        )
+        _write_json(root / "analysis" / "change_evaluation.json", change_evaluation)
+        synthesis_text, synthesis_usage, synthesis_error = _synthesize_overview(
+            checkout,
+            ctx,
+            results,
+            history_analysis,
+            change_evaluation,
+        )
+        rendered, detail_artifacts = _reports(root, results, history_analysis, synthesis=synthesis_text)
         (root / "feedback.md").write_text(rendered)
         (evidence / "selected.md").write_text(rendered)
         _write_json(evidence / "overview.json", overview)
         selected = [case for job in jobs for case in job.cases]
         _write_jsonl(evidence / "cases.jsonl", selected)
-        change_evaluation = _change_evaluation(ctx, cases, field_limit, pass_threshold)
-        _write_json(root / "analysis" / "change_evaluation.json", change_evaluation)
         summary = {key: value for key, value in overview.items() if key != "cases"}
+        summary["history_source"] = history_analysis.get("source", "archive")
         summary["debugger_usd"] = round(sum(float(result.usage.get("usd") or 0) for result in results), 6)
         summary["debugger_errors"] = sum(result.error is not None for result in results)
+        if ctx.config.get("synthesize_overview") is True:
+            summary["synthesis_usd"] = round(float(synthesis_usage.get("usd") or 0), 6)
+            summary["synthesis_ok"] = synthesis_text is not None
+            if synthesis_error is not None:
+                summary["synthesis_error"] = synthesis_error
         return AnalyzeResult(summary=summary, artifacts=[*ARTIFACTS, *detail_artifacts])
 
 

@@ -146,7 +146,7 @@ def test_setup_resolves_relative_asset_root_from_the_callers_directory(tmp_path:
     )
 
     assert result.returncode == 0, result.stderr
-    assert (caller / "assets" / "terminal-bench-2-30-v1" / "dataset-source.json").is_file()
+    assert (caller / "assets" / "raw" / "terminal-bench").is_dir()
     assert _calls(calls_path)
 
 
@@ -178,17 +178,7 @@ def test_setup_downloads_once_and_builds_codex_image_for_ahe(tmp_path: Path) -> 
 
     assert first.returncode == second.returncode == 0
     assert sum(call[0:5] == ["uv", "run", "--frozen", "harbor", "download"] for call in calls) == 1
-    assert any(
-        call[:5]
-        == [
-            "uv",
-            "run",
-            "--frozen",
-            "python",
-            "scripts/examples/terminal_bench_smoke/prepare_dataset.py",
-        ]
-        for call in calls
-    )
+    assert not any("scripts/examples/terminal_bench_smoke/prepare_dataset.py" in call for call in calls)
     builds = [call for call in calls if call[:2] == ["docker", "build"]]
     assert len(builds) == 1
     assert "evolve-mutate-codex:20260818-codex0146" in builds[0]
@@ -241,8 +231,8 @@ def test_setup_reuses_validated_local_image_when_available(tmp_path: Path) -> No
     assert probe[probe.index("--network") + 1] == "none"
 
 
-def test_setup_supports_full_hyperagents_with_the_official_export(tmp_path: Path) -> None:
-    result, calls = _run(tmp_path, "hyperagents_tbench_full")
+def test_setup_builds_miniswe_image_for_hyperagents(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, "hyperagents")
 
     assert result.returncode == 0, result.stderr
     build = next(call for call in calls if call[:2] == ["docker", "build"])
@@ -250,13 +240,16 @@ def test_setup_supports_full_hyperagents_with_the_official_export(tmp_path: Path
     assert str(tmp_path / "assets" / "raw" / "terminal-bench") in result.stdout
 
 
-def test_setup_supports_full_codex_hyperagents_with_the_official_export(tmp_path: Path) -> None:
-    result, calls = _run(tmp_path, "hyperagents_codex_tbench_full")
+def test_setup_builds_codex_image_for_miniswe_target_recipes(tmp_path: Path) -> None:
+    for recipe in ("aevolve_miniswe", "gepa_miniswe"):
+        case = tmp_path / recipe
+        case.mkdir()
+        result, calls = _run(case, recipe)
 
-    assert result.returncode == 0, result.stderr
-    build = next(call for call in calls if call[:2] == ["docker", "build"])
-    assert "evolve-mutate-codex:20260904-codex0149" in build
-    assert str(tmp_path / "assets" / "raw" / "terminal-bench") in result.stdout
+        assert result.returncode == 0, result.stderr
+        build = next(call for call in calls if call[:2] == ["docker", "build"])
+        assert "evolve-mutate-codex:20260818-codex0146" in build
+        assert str(case / "assets" / "raw" / "terminal-bench") in result.stdout
 
 
 def test_setup_rejects_a_stale_image_without_silently_replacing_it(tmp_path: Path) -> None:

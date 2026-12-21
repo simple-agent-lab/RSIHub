@@ -1,4 +1,4 @@
-"""GEPA-style parent selection from per-task Pareto frontiers.
+"""GEPA-style parent selection from per-task Pareto frontiers and Pareto merge planning.
 
 The coverage-pruning rule follows GEPA's MIT-licensed `gepa_utils.py`; see NOTICE.
 """
@@ -13,8 +13,34 @@ from typing import Any
 
 from evolve.evaluation.evidence import TaskVectorError, normalize_task_vector
 from evolve.frozen import sdk
+from evolve.frozen.config import boolean, custom, integer
 from evolve.frozen.interfaces import ArchiveView, OperatorContext, SelectOperator, SelectResult
-from library.select._config import SELECT_CONFIG as CONFIG
+from library._methods_shared.gepa import normalize_components, plan_pareto_merge
+from library.select._config import SELECT_CONFIG
+
+
+def _validate_pareto_config(config: dict[str, object]) -> None:
+    if config.get("use_merge") is True and not config.get("components"):
+        raise ValueError("pareto select with use_merge=true requires a non-empty components mapping")
+
+
+CONFIG = SELECT_CONFIG.extend(
+    {
+        "use_merge": boolean(
+            description="Enable GEPA system-aware Pareto merge planning across complementary dominator lineages.",
+        ),
+        "max_merge_invocations": integer(
+            minimum=0,
+            description="Maximum number of Pareto merge attempts across a run.",
+        ),
+        "components": custom(
+            normalize_components,
+            exported_type="object",
+            description="Named candidate components (required when use_merge=true).",
+        ),
+    },
+    refine=_validate_pareto_config,
+)
 
 
 def _task_scores(row: dict[str, Any]) -> dict[str, float]:
@@ -110,6 +136,30 @@ class ParetoSelect(SelectOperator):
         if not parents:
             raise SystemExit("pareto selection found no valid parents")
         weights, diagnostics = pareto_weights(parents)
+
+        if ctx.config.get("use_merge") is True:
+            components = normalize_components(ctx.config.get("components"))
+            max_merge_invocations = max(0, int(ctx.config.get("max_merge_invocations", 5)))
+            merge_plan = plan_pareto_merge(
+                workspace=ctx.workspace,
+                rows=archive.rows(),
+                valid_parents=parents,
+                weights=weights,
+                aggregate_scores=diagnostics["aggregate_scores"],
+                components=components,
+                genid=ctx.genid,
+                max_merge_invocations=max_merge_invocations,
+                rng=ctx.rng,
+            )
+            _write_json(ctx.run_dir / "merge_plan.json", merge_plan)
+            diagnostics["merge_plan"] = merge_plan
+            if merge_plan.get("mode") == "merge":
+                chosen = [str(merge_plan["parent_a"])] * max(1, ctx.fan_out)
+                diagnostics["fallback"] = False
+                diagnostics["selected"] = chosen
+                _write_json(ctx.run_dir / "pareto.json", diagnostics)
+                return SelectResult(parents=chosen)
+
         if weights:
             candidates = sorted(weights)
             chosen = ctx.rng.choices(

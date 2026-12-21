@@ -151,7 +151,16 @@ def clone_arm(source: Path, destination: Path) -> dict[str, Any]:
             source,
             destination,
             symlinks=True,
-            ignore=shutil.ignore_patterns(".venv", ".pytest_cache", "__pycache__", "*.pyc"),
+            ignore=shutil.ignore_patterns(
+                ".venv",
+                ".pytest_cache",
+                ".mypy_cache",
+                ".ruff_cache",
+                ".hypothesis",
+                "__pycache__",
+                "*.pyc",
+                "*.pyo",
+            ),
         )
         marker = Path(git_common_dir(destination)) / "evolve-workspace-id"
         marker.write_text(f"{uuid.uuid4().hex}\n")

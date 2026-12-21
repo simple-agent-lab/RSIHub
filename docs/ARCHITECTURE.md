@@ -65,7 +65,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `execution_runtime/probes.py` | 275 | daemon, Compose, disk, and bind-mount preflight probes |
 | `execution_runtime/resolve.py` | 175 | explicit/env/Linux/macOS Docker endpoint resolution |
 | `experiment_smoke.py` | 210 | isolated one-task gen0-to-gen1 full-loop canary |
-| `feedback.py` | 250 | assemble current and historical rollout evidence plus ledger-derived feedback for mutation |
+| `feedback.py` | 425 | assemble current and historical rollout evidence, sanitized archive summary, and cross-branch history diffs for mutation |
 | `public_feedback.py` | 125 | explicit aggregate development feedback without private verifier logs or free-text diagnostics |
 | `operator_isolation.py` | 225 | public operator data views and validated candidate/result handoffs for isolated sessions |
 | `operators.py` | 200 | subprocess runner for workspace operator scripts (contract: env vars, --config, timeout) |
@@ -111,8 +111,8 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `integrations/harbor/isolated_candidate.py` | 325 | Harbor adapter proxy retaining candidate state in a private-file-isolated worker and scoping environment RPC to agent phases |
 | `integrations/harbor/_candidate_worker.py` | 175 | isolated candidate instance lifecycle and environment RPC client entrypoint |
 | `integrations/harbor/codex_candidate.py` | 75 | Codex adapter for OpenAI-compatible Responses endpoints |
-| `integrations/harbor/miniswe_candidate.py` | 550 | exact-candidate MiniSWE Harbor evaluator agent |
-| `integrations/harbor/miniswe_task_file.py` | 130 | large-task MiniSWE mutate-runner transport |
+| `integrations/harbor/miniswe_candidate.py` | 575 | exact-candidate MiniSWE Harbor evaluator agent |
+| `integrations/harbor/miniswe_task_file.py` | 180 | large-task MiniSWE mutate-runner transport with optional editable mutate-agent snapshotting |
 | `mutate_budget.py` | 150 | shared Harbor mutation retry and timeout budget calculations |
 | `viewer/__init__.py` | 30 | read-only experiment viewer package facade |
 | `viewer/catalog.py` | 125 | validated multi-workspace catalog metadata and path resolution |
@@ -137,7 +137,7 @@ each workspace, immutable there because it sits outside the mutable surface
 | `frozen/interfaces.py` | 375 | operator ABCs, registry, result schemas, and strict operator payload validation |
 | `frozen/sdk.py` | 350 | Python operator entrypoint and file-contract IO; no library algorithm policy |
 
-Total `src/evolve/` budget: **27290 lines**. The budget admits the read-only experiment viewer,
+Total `src/evolve/` budget: **27540 lines**. The budget admits the read-only experiment viewer,
 the explicit content-backed
 evaluation-contract boundaries, the opt-in in-place Harbor runtime, and the redacted trace-analysis
 boundary between rollout and feedback assembly; if the mechanism wants to

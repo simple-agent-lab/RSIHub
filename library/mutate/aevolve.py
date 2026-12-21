@@ -9,7 +9,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from evolve.agent import AgentCommandError
+from evolve.archive import rows_by_genid
 from evolve.frozen import sdk
 from evolve.frozen.config import array, boolean, integer, string
 from evolve.frozen.interfaces import MutateOperator, MutateResult, OperatorContext
@@ -28,6 +31,12 @@ CONFIG = WORKSPACE_CONFIG.extend(
         "evolve_prompts": boolean(default=True),
         "evolve_skills": boolean(default=True),
         "evolve_memory": boolean(default=True),
+        "enforce_layer_scope": boolean(
+            description=(
+                "Reject mutations outside enabled A-Evolve workspace layers and validate "
+                "prompt placeholders, SKILL.md frontmatter, and memory JSONL."
+            ),
+        ),
         "prompt_path": string(),
         "skills_dir": string(),
         "memory_dir": string(),
@@ -122,10 +131,27 @@ def _case_feedback(case: dict[str, Any], limit: int) -> str:
     return text[:limit]
 
 
-def _case_summaries(ctx: OperatorContext) -> list[dict[str, Any]]:
-    history_cycles = _positive_int(ctx.config.get("history_cycles"), 2)
-    maximum = _positive_int(ctx.config.get("max_observations"), 30)
-    feedback_limit = _positive_int(ctx.config.get("feedback_chars"), 300)
+def _prior_case_paths(ctx: OperatorContext, prior_count: int) -> list[Path]:
+    if prior_count <= 0:
+        return []
+    parent = str(ctx.parent or "").strip()
+    if parent:
+        try:
+            rows = rows_by_genid(ctx.workspace)
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            rows = {}
+        lineage_paths: list[Path] = []
+        seen_ids: set[str] = set()
+        while parent and parent not in seen_ids and len(lineage_paths) < prior_count:
+            seen_ids.add(parent)
+            if re.fullmatch(r"[A-Za-z0-9_.-]+", parent):
+                candidate = ctx.workspace / "runs" / f"gen-{parent}" / "rollout" / "cases.json"
+                if candidate.is_file():
+                    lineage_paths.append(candidate)
+            row = rows.get(parent) or {}
+            parent = str(row.get("parent") or "").strip()
+        return list(reversed(lineage_paths))
+
     history = _read_json(ctx.run_dir / "feedback" / "evidence" / "history.json")
     prior_ids = (
         [
@@ -138,11 +164,15 @@ def _case_summaries(ctx: OperatorContext) -> list[dict[str, Any]]:
         if isinstance(history, list)
         else []
     )
+    return [ctx.workspace / "runs" / f"gen-{genid}" / "rollout" / "cases.json" for genid in prior_ids[-prior_count:]]
+
+
+def _case_summaries(ctx: OperatorContext) -> list[dict[str, Any]]:
+    history_cycles = _positive_int(ctx.config.get("history_cycles"), 2)
+    maximum = _positive_int(ctx.config.get("max_observations"), 30)
+    feedback_limit = _positive_int(ctx.config.get("feedback_chars"), 300)
     prior_count = max(history_cycles - 1, 0)
-    case_paths = [
-        ctx.workspace / "runs" / f"gen-{genid}" / "rollout" / "cases.json"
-        for genid in (prior_ids[-prior_count:] if prior_count else [])
-    ]
+    case_paths = _prior_case_paths(ctx, prior_count)
     case_paths.append(ctx.run_dir / "rollout" / "cases.json")
     cases: list[dict[str, Any]] = []
     seen: set[Path] = set()
@@ -175,33 +205,54 @@ def _skills(skills_dir: Path) -> list[str]:
     )
 
 
-def _drafts(skills_dir: Path) -> list[dict[str, str]]:
-    drafts_dir = skills_dir / "_drafts"
+def _read_draft_dir(drafts_dir: Path, *, source: str) -> list[dict[str, str]]:
     if not drafts_dir.is_dir() or drafts_dir.is_symlink():
         return []
-    return [
-        {"name": path.stem, "content": path.read_text()[:1000]}
-        for path in sorted(drafts_dir.glob("*.md"))
-        if path.is_file() and not path.is_symlink()
-    ]
+    items: list[dict[str, str]] = []
+    for path in sorted(drafts_dir.glob("*.md")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace")[:1000]
+        except OSError:
+            continue
+        items.append({"name": path.stem, "source": source, "content": content})
+    return items
+
+
+def _drafts(skills_dir: Path, run_dir: Path | None = None) -> list[dict[str, str]]:
+    drafts: list[dict[str, str]] = []
+    if run_dir is not None:
+        drafts.extend(_read_draft_dir(run_dir / "rollout" / "skill-drafts", source="rollout"))
+    drafts.extend(_read_draft_dir(skills_dir / "_drafts", source="workspace"))
+    return drafts
 
 
 def _draft_section(drafts: list[dict[str, str]]) -> str:
     if not drafts:
         return "No draft skills this batch."
-    return "\n\n".join(f"#### Draft: {draft['name']}\n```markdown\n{draft['content']}\n```" for draft in drafts)
+    blocks: list[str] = []
+    for draft in drafts:
+        source_tag = " (from train rollout)" if draft.get("source") == "rollout" else ""
+        blocks.append(f"#### Draft: {draft['name']}{source_tag}\n```markdown\n{draft['content']}\n```")
+    return "\n\n".join(blocks)
 
 
 def _layer_status(config: dict[str, Any], key: str, default: bool) -> str:
     return "enabled" if _enabled(config, key, default) else "disabled"
 
 
-def _placeholder_rule(config: dict[str, Any], prompt_relative: str) -> str:
+def _required_placeholders(config: dict[str, Any], prompt_relative: str) -> list[str]:
     values = config.get("required_placeholders")
     if values is None:
         values = ["{{ instruction }}"] if Path(prompt_relative).name == "prompt.md" else []
     if not isinstance(values, list) or not all(isinstance(value, str) and value for value in values):
         raise ValueError("required_placeholders must be a list of non-empty strings")
+    return list(values)
+
+
+def _placeholder_rule(config: dict[str, Any], prompt_relative: str) -> str:
+    values = _required_placeholders(config, prompt_relative)
     if not values:
         return ""
     if values == ["{{ instruction }}"]:
@@ -210,7 +261,13 @@ def _placeholder_rule(config: dict[str, Any], prompt_relative: str) -> str:
     return f"- Preserve these literal template expressions in `{prompt_relative}`: {rendered}."
 
 
-def _instructions(config: dict[str, Any], template_rule: str, *, trajectory_only: bool = False) -> str:
+def _instructions(
+    config: dict[str, Any],
+    template_rule: str,
+    *,
+    trajectory_only: bool = False,
+    enforce_layer_scope: bool = False,
+) -> str:
     instructions = (
         [
             "Analyze the behavior-only trajectory summaries and proxy judge verdicts before editing; do not search "
@@ -222,19 +279,38 @@ def _instructions(config: dict[str, Any], template_rule: str, *, trajectory_only
         else [
             "Review the analyze-operator feedback and task summaries before editing; inspect the complete evidence files "
             "when the inline view is truncated or a claim needs verification.",
-            "Make one coherent change anywhere inside the mutable surface when supported by the evidence.",
+            "Make one coherent change within the enabled workspace layers when supported by the evidence."
+            if enforce_layer_scope
+            else "Make one coherent change anywhere inside the mutable surface when supported by the evidence.",
         ]
     )
     if _enabled(config, "evolve_skills", True):
-        instructions.append("Review draft skills: refine into a real skill, merge with an existing skill, or discard.")
+        instructions.append(
+            "Critically verify draft skills against the observed task outcomes: refine into a real skill, "
+            "merge with an existing skill, or discard."
+            if not trajectory_only
+            else "Review draft skills: refine into a real skill, merge with an existing skill, or discard."
+        )
         instructions.append("Update current skills only when supported by the observations.")
     if _enabled(config, "evolve_prompts", True):
         instructions.append("Update the runtime prompt only with concise, transferable instructions.")
     if _enabled(config, "evolve_memory", True):
-        instructions.append("Add or prune long-term memory only when the lesson should apply across tasks.")
+        instructions.append(
+            "Add or prune long-term memory as top-level `*.jsonl` files (one JSON object per line) "
+            "only when the lesson should apply across tasks."
+        )
+    if enforce_layer_scope:
+        instructions.append(
+            "Modify ONLY files inside enabled evolution layers; edits to code or disabled layers, "
+            "missing prompt placeholders, malformed SKILL.md YAML frontmatter, or invalid memory JSONL "
+            "will be automatically rejected before Gate."
+        )
+    else:
+        instructions.append(
+            "Do not add standalone files to a disabled context layer unless the same change wires them into runtime."
+        )
     instructions.extend(
         [
-            "Do not add standalone files to a disabled context layer unless the same change wires them into runtime.",
             "Inspect files with your filesystem tools before writing.",
             "Verify changes with `git diff` and run proportionate checks.",
         ]
@@ -318,29 +394,38 @@ def build_prompt(
     if not prompt_path.is_file():
         raise ValueError(f"A-Evolve prompt_path must reference an existing file: {prompt_relative}")
     skills_dir, skills_relative = _relative_path(checkout, ctx.config.get("skills_dir"), "target/skills")
-    _, memory_relative = _relative_path(checkout, ctx.config.get("memory_dir"), "target/memory")
+    memory_dir, memory_relative = _relative_path(checkout, ctx.config.get("memory_dir"), "target/memory")
     trajectory_only = _selected_analyze_operator(ctx) == TRAJECTORY_ONLY_OPERATOR
     summaries = [] if trajectory_only else _case_summaries(ctx)
     tasks_analyzed = _selected_case_count(ctx) if trajectory_only else len(summaries)
+    evolve_prompts = _enabled(ctx.config, "evolve_prompts", True)
     evolve_skills = _enabled(ctx.config, "evolve_skills", True)
-    drafts = _drafts(skills_dir) if evolve_skills else []
+    evolve_memory = _enabled(ctx.config, "evolve_memory", True)
+    enforce_layer_scope = _enabled(ctx.config, "enforce_layer_scope", False)
+    drafts = _drafts(skills_dir, ctx.run_dir) if evolve_skills else []
     skill_names = _skills(skills_dir)
+    required_placeholders = _required_placeholders(ctx.config, prompt_relative)
     template_rule = _placeholder_rule(ctx.config, prompt_relative)
     experiment = Path("/app/task/workspace") if runner_name(ctx) == "harbor" else ctx.workspace
+    layer_boundary_note = (
+        "Layer scope enforcement is active: edits outside enabled layers will be rejected before Gate."
+        if enforce_layer_scope
+        else "These switches control which reusable context stores A-Evolve should manage; they are not filesystem permissions."
+    )
     prompt = (
         f"{AEVOLVE_SYSTEM_PROMPT.rstrip()}\n\n"
         f"## Evolution Cycle #{ctx.genid}\n\n"
         f"### Workspace Layout\n"
         f"- Runtime prompt/config: `{prompt_relative}`\n"
         f"- Reusable skill directories: `{skills_relative}/*/` (required entrypoint: `SKILL.md`)\n"
-        f"- Draft skills: `{skills_relative}/_drafts/*.md`\n"
-        f"- Memory: `{memory_relative}/`\n\n"
+        f"- Draft skills: `{skills_relative}/_drafts/*.md` (plus any batch drafts shown below)\n"
+        f"- Memory: `{memory_relative}/*.jsonl` (top-level JSONL files, one JSON object per line)\n\n"
         f"{workspace_contract(checkout, ctx.config)}\n\n"
         "### Managed Evolution Layers\n"
         f"- Prompt evolution: {_layer_status(ctx.config, 'evolve_prompts', True)}\n"
         f"- Skills evolution: {_layer_status(ctx.config, 'evolve_skills', True)}\n"
         f"- Memory evolution: {_layer_status(ctx.config, 'evolve_memory', True)}\n"
-        "These switches control which reusable context stores A-Evolve should manage; they are not filesystem permissions.\n\n"
+        f"{layer_boundary_note}\n\n"
         + (
             f"{_evidence_section(observation, ctx, trajectory_only=True)}\n\n"
             if trajectory_only
@@ -355,7 +440,8 @@ def build_prompt(
         f"### Current Skills ({len(skill_names)})\n"
         f"{chr(10).join(f'- {name}' for name in skill_names) if skill_names else 'No skills yet.'}\n\n"
         f"{render_artifact_guidance(ctx, experiment)}\n\n"
-        f"### Instructions\n{_instructions(ctx.config, template_rule, trajectory_only=trajectory_only)}\n\n"
+        f"### Instructions\n"
+        f"{_instructions(ctx.config, template_rule, trajectory_only=trajectory_only, enforce_layer_scope=enforce_layer_scope)}\n\n"
         "Edit the candidate checkout directly. Do not merely print a patch. When done, summarize what you changed and why.\n"
     )
     return prompt, {
@@ -363,8 +449,17 @@ def build_prompt(
         "tasks_analyzed": tasks_analyzed,
         "drafts": drafts,
         "skills_before": skill_names,
+        "prompt_path": prompt_path,
+        "prompt_relative": prompt_relative,
         "skills_dir": skills_dir,
+        "skills_relative": skills_relative,
+        "memory_dir": memory_dir,
+        "memory_relative": memory_relative,
+        "evolve_prompts": evolve_prompts,
         "evolve_skills": evolve_skills,
+        "evolve_memory": evolve_memory,
+        "enforce_layer_scope": enforce_layer_scope,
+        "required_placeholders": required_placeholders,
         "trajectory_only": trajectory_only,
     }
 
@@ -375,6 +470,171 @@ def _clear_drafts(skills_dir: Path) -> None:
         for path in drafts_dir.glob("*.md"):
             if path.is_file() and not path.is_symlink():
                 path.unlink()
+
+
+def _expand_changed_files(checkout: Path, changed_paths: list[str]) -> list[str]:
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for entry in changed_paths:
+        normalized = Path(entry.rstrip("/")).as_posix()
+        full = checkout / normalized
+        if full.is_dir() and not full.is_symlink():
+            for child in sorted(full.rglob("*")):
+                if child.is_file() or child.is_symlink():
+                    rel = child.relative_to(checkout).as_posix()
+                    if rel not in seen:
+                        seen.add(rel)
+                        expanded.append(rel)
+        elif normalized not in seen:
+            seen.add(normalized)
+            expanded.append(normalized)
+    return expanded
+
+
+def _validate_skill_md(skill_md: Path, display_path: str) -> list[str]:
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"{display_path}: unreadable UTF-8 skill entrypoint ({exc})"]
+    if not text.startswith("---"):
+        return []
+    parts = text.split("---", 2)
+    if len(parts) != 3:
+        return [f"{display_path}: unclosed YAML frontmatter"]
+    try:
+        metadata = yaml.safe_load(parts[1])
+    except yaml.YAMLError as exc:
+        return [f"{display_path}: invalid YAML frontmatter ({exc})"]
+    if metadata is not None and not isinstance(metadata, dict):
+        return [f"{display_path}: skill frontmatter must be a mapping"]
+    return []
+
+
+def _validate_memory_jsonl(memory_file: Path, display_path: str) -> list[str]:
+    try:
+        text = memory_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"{display_path}: unreadable UTF-8 memory file ({exc})"]
+    errors: list[str] = []
+    for line_number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as exc:
+            errors.append(f"{display_path}:{line_number}: invalid JSON ({exc.msg})")
+            break
+        if not isinstance(entry, dict):
+            errors.append(f"{display_path}:{line_number}: memory entry must be a JSON object")
+            break
+    return errors
+
+
+def _validate_layer_scope(
+    checkout: Path,
+    changed_paths: list[str],
+    state: dict[str, Any],
+) -> dict[str, Any]:
+    enforced = bool(state["enforce_layer_scope"])
+    prompt_relative: str = state["prompt_relative"]
+    skills_relative: str = state["skills_relative"]
+    memory_relative: str = state["memory_relative"]
+    evolve_prompts = bool(state["evolve_prompts"])
+    evolve_skills = bool(state["evolve_skills"])
+    evolve_memory = bool(state["evolve_memory"])
+    enabled_layers = [
+        name
+        for name, enabled in (
+            ("prompts", evolve_prompts),
+            ("skills", evolve_skills),
+            ("memory", evolve_memory),
+        )
+        if enabled
+    ]
+    if not enforced:
+        return {
+            "enforced": False,
+            "ok": True,
+            "enabled_layers": enabled_layers,
+            "out_of_scope": [],
+            "format_errors": [],
+        }
+
+    out_of_scope: list[str] = []
+    for entry in changed_paths:
+        normalized = Path(entry.rstrip("/")).as_posix()
+        allowed = (
+            (evolve_prompts and normalized == prompt_relative)
+            or (evolve_skills and (normalized == skills_relative or normalized.startswith(f"{skills_relative}/")))
+            or (evolve_memory and (normalized == memory_relative or normalized.startswith(f"{memory_relative}/")))
+        )
+        if not allowed:
+            out_of_scope.append(entry)
+
+    touched_files = _expand_changed_files(checkout, changed_paths)
+    format_errors: list[str] = []
+
+    if evolve_prompts and prompt_relative in touched_files:
+        prompt_path: Path = state["prompt_path"]
+        if not prompt_path.is_file():
+            format_errors.append(f"{prompt_relative}: required prompt file was removed")
+        else:
+            try:
+                prompt_text = prompt_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                format_errors.append(f"{prompt_relative}: unreadable UTF-8 prompt file ({exc})")
+            else:
+                for placeholder in state["required_placeholders"]:
+                    if placeholder not in prompt_text:
+                        format_errors.append(f"{prompt_relative}: missing required placeholder {placeholder!r}")
+
+    if evolve_skills:
+        skills_prefix = f"{skills_relative}/"
+        touched_skills: set[str] = set()
+        for rel in touched_files:
+            if not rel.startswith(skills_prefix):
+                continue
+            remainder = rel[len(skills_prefix) :]
+            parts = remainder.split("/", 1)
+            skill_name = parts[0]
+            if skill_name and not skill_name.startswith("_") and len(parts) == 2:
+                touched_skills.add(skill_name)
+        skills_dir: Path = state["skills_dir"]
+        for skill_name in sorted(touched_skills):
+            skill_dir = skills_dir / skill_name
+            if not skill_dir.is_dir():
+                continue
+            skill_md = skill_dir / "SKILL.md"
+            display = f"{skills_relative}/{skill_name}/SKILL.md"
+            if not skill_md.is_file():
+                format_errors.append(f"{skills_relative}/{skill_name}: missing required SKILL.md entrypoint")
+            else:
+                format_errors.extend(_validate_skill_md(skill_md, display))
+
+    if evolve_memory:
+        memory_prefix = f"{memory_relative}/"
+        for rel in touched_files:
+            if not rel.startswith(memory_prefix):
+                continue
+            memory_file = checkout / rel
+            if not memory_file.is_file():
+                continue
+            remainder = rel[len(memory_prefix) :]
+            if "/" in remainder or not remainder.endswith(".jsonl"):
+                format_errors.append(
+                    f"{rel}: memory files must be top-level *.jsonl files under {memory_relative}/ "
+                    "(non-.jsonl and nested files are ignored by runtime)"
+                )
+                continue
+            format_errors.extend(_validate_memory_jsonl(memory_file, rel))
+
+    return {
+        "enforced": True,
+        "ok": not out_of_scope and not format_errors,
+        "enabled_layers": enabled_layers,
+        "out_of_scope": out_of_scope,
+        "format_errors": format_errors,
+    }
 
 
 class AEvolveMutate(MutateOperator):
@@ -405,6 +665,7 @@ class AEvolveMutate(MutateOperator):
             surface=load_surface_policy(checkout),
             repair=False,
         )
+        scope_report = _validate_layer_scope(checkout, patch.changed_paths, state)
         usage = _safe_usage(agent_run.usage)
         report = {
             "evo_number": ctx.genid,
@@ -425,6 +686,7 @@ class AEvolveMutate(MutateOperator):
             f"drafts-reviewed: {report['drafts_reviewed']}",
             f"new-skills: {report['new_skills']}",
             "written-by: operators/mutate.py",
+            *(["layer-scope: " + ("ok" if scope_report["ok"] else "rejected")] if scope_report["enforced"] else []),
             *patch.notes,
         ]
         (out / "model_patch.diff").write_text(patch.diff)
@@ -434,7 +696,15 @@ class AEvolveMutate(MutateOperator):
         _write_json(out / "aevolve-report.json", report)
         _write_json(out / "changed.json", patch.changed_paths)
         _write_json(out / "surface-check.json", patch.surface_report)
+        _write_json(out / "scope-check.json", scope_report)
         _write_json(out / "usage.json", usage)
+        if not scope_report["ok"]:
+            reasons: list[str] = []
+            if scope_report["out_of_scope"]:
+                reasons.append("out-of-scope paths: " + ", ".join(scope_report["out_of_scope"]))
+            if scope_report["format_errors"]:
+                reasons.append("format errors: " + "; ".join(scope_report["format_errors"]))
+            raise SystemExit("A-Evolve layer scope violation: " + " | ".join(reasons))
         return MutateResult(changed=patch.changed_paths, notes=notes, usage=usage)
 
 

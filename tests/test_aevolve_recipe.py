@@ -17,8 +17,13 @@ def test_aevolve_recipe_initializes_builtin_codex_workspace_contract(tmp_path: P
     config = (workspace / "evolve.yaml").read_text()
     assert "seed: builtin-codex" in config
     assert "agent: target.agent:HarborAgent" in config
-    assert "operator: trajectory_only" in config
-    assert "trajectory_only: true" in config
+    assert "tie_break: latest" in config
+    assert "task_sampling: epoch_shuffle" in config
+    assert "collect_skill_drafts: true" in config
+    assert "operator: failure_patterns" in config
+    assert "trajectory_only: false" in config
+    assert "enforce_layer_scope: true" in config
+    assert "strict: false" in config
     assert "expose_gate_data: false" in config
     assert "runner: harbor" in config
     assert "evolve_memory: false" in config
@@ -29,5 +34,5 @@ def test_aevolve_recipe_initializes_builtin_codex_workspace_contract(tmp_path: P
     assert "A-Evolve Workspace Improvement" in operator
     assert "class AEvolveMutate" in operator
     analyzer = (workspace / "operators" / "analyze.py").read_text()
-    assert "source=library/analyze/trajectory_only.py" in analyzer
-    assert "class TrajectoryOnly" in analyzer
+    assert "source=library/analyze/failure_patterns.py" in analyzer
+    assert "class FailurePatterns" in analyzer

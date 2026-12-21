@@ -135,6 +135,7 @@ def init_workspace(options: InitOptions) -> None:
             init_cwd=Path.cwd(),
         )
         shutil.copytree(staged_target, workspace / "target")
+        _seed_editable_mutate_agent(workspace, staged_target, config)
     _vendor_mechanism(workspace)
     _make_executable(
         workspace / "operators" / "engines" / "local.sh",
@@ -164,6 +165,52 @@ fi
 if [ -n "${EVOLVE_FRAMEWORK_PYTHON:-}" ]; then exec "$UV" run --project "$HERE" --frozen --python "$EVOLVE_FRAMEWORK_PYTHON" python "$HERE/.evolve/launch_evolve.py" "$@"; fi
 exec "$UV" run --project "$HERE" --frozen python "$HERE/.evolve/launch_evolve.py" "$@"
 """
+
+
+def _seed_editable_mutate_agent(workspace: Path, staged_target: Path, config: dict[str, Any]) -> None:
+    operators = config.get("operators")
+    if not isinstance(operators, dict):
+        return
+    mutate = operators.get("mutate")
+    if not isinstance(mutate, dict):
+        return
+    mutate_config = mutate.get("config")
+    if not isinstance(mutate_config, dict):
+        return
+    raw_source = mutate_config.get("editable_mutate_agent_source")
+    if raw_source is None:
+        return
+    source_text = str(raw_source).strip()
+    if not source_text or source_text in {"auto", "target"}:
+        return
+    relative = Path(source_text)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(
+            f"operators.mutate.config.editable_mutate_agent_source must be checkout-relative: {source_text}"
+        )
+    workspace_root = workspace.resolve()
+    destination = (workspace / relative).resolve()
+    if workspace_root not in destination.parents:
+        raise ValueError(f"operators.mutate.config.editable_mutate_agent_source escaped workspace: {source_text}")
+    if destination.exists() and any(destination.iterdir()):
+        return
+    has_miniswe = (staged_target / "src" / "minisweagent").is_dir() or (staged_target / "minisweagent").is_dir()
+    if not has_miniswe:
+        raise ValueError(
+            f"operators.mutate.config.editable_mutate_agent_source={source_text!r} requires an existing "
+            "source directory or a MiniSWE target seed"
+        )
+    destination.mkdir(parents=True, exist_ok=True)
+    ignore = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc", "UPSTREAM.json")
+    for entry_name in ("pyproject.toml", "uv.lock", "src", "minisweagent"):
+        src_entry = staged_target / entry_name
+        if not src_entry.exists():
+            continue
+        dst_entry = destination / entry_name
+        if src_entry.is_dir():
+            shutil.copytree(src_entry, dst_entry, ignore=ignore, dirs_exist_ok=True)
+        elif src_entry.is_file():
+            shutil.copy2(src_entry, dst_entry)
 
 
 def _vendor_mechanism(workspace: Path) -> None:

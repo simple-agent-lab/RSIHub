@@ -47,7 +47,15 @@ def test_tracked_files_use_only_current_project_identity() -> None:
         check=True,
         capture_output=True,
     )
+    deleted_result = subprocess.run(
+        ["git", "ls-files", "--deleted", "-z"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+    deleted = {Path(raw.decode()) for raw in deleted_result.stdout.split(b"\0") if raw}
     paths = [Path(raw.decode()) for raw in result.stdout.split(b"\0") if raw]
+    paths = [path for path in paths if path not in deleted]
     stale: list[str] = []
     for relative in paths:
         folded_path = relative.as_posix().casefold()

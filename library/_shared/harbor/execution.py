@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -25,6 +27,109 @@ def _jobs_root(ctx: OperatorContext) -> Path:
 
 
 _OUTCOME_ORDER = ("failed", "agent_error", "infra_error", "incomplete", "passed")
+SKILL_DRAFTS_CONTAINER_DIR = "/logs/agent/skill-drafts"
+_MAX_SKILL_DRAFT_FILES = 32
+_MAX_SKILL_DRAFT_BYTES = 8_192
+_MAX_SKILL_DRAFT_TOTAL_BYTES = 65_536
+
+
+def _safe_slug(value: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-_")
+    return cleaned[:80] or fallback
+
+
+def _trial_task_name(trial_dir: Path) -> str:
+    result_path = trial_dir / "result.json"
+    if result_path.is_file() and not result_path.is_symlink():
+        try:
+            payload = json.loads(result_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("task_name"), str) and payload["task_name"].strip():
+            return payload["task_name"].strip()
+    return trial_dir.name.split("__", 1)[0]
+
+
+def _collect_skill_drafts(
+    jobs_dir: Path,
+    destination: Path,
+    *,
+    max_files: int = _MAX_SKILL_DRAFT_FILES,
+    max_file_bytes: int = _MAX_SKILL_DRAFT_BYTES,
+    max_total_bytes: int = _MAX_SKILL_DRAFT_TOTAL_BYTES,
+) -> list[dict[str, Any]]:
+    """Harvest redacted, bounded solver skill drafts from Harbor /logs/agent/skill-drafts."""
+    if destination.is_symlink():
+        destination.unlink()
+    elif destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    if not jobs_dir.is_dir():
+        return []
+
+    collected: list[dict[str, Any]] = []
+    used_names: set[str] = set()
+    total_bytes = 0
+
+    for drafts_dir in sorted(jobs_dir.glob("*/*/agent/skill-drafts")):
+        if len(collected) >= max_files or total_bytes >= max_total_bytes:
+            break
+        if drafts_dir.is_symlink() or not drafts_dir.is_dir():
+            continue
+        drafts_root = drafts_dir.resolve()
+        trial_dir = drafts_dir.parent.parent
+        trial_name = trial_dir.name
+        task_name = _trial_task_name(trial_dir)
+        for path in sorted(drafts_dir.glob("*.md")):
+            if len(collected) >= max_files or total_bytes >= max_total_bytes:
+                break
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if resolved.parent != drafts_root:
+                continue
+            try:
+                raw_text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            redacted = _redact(raw_text).strip()
+            if not redacted:
+                continue
+            encoded = (redacted + "\n").encode("utf-8")
+            remaining = max_total_bytes - total_bytes
+            budget = min(max_file_bytes, remaining)
+            if budget <= 0:
+                break
+            truncated = len(encoded) > budget
+            if truncated:
+                clipped = encoded[:budget].decode("utf-8", errors="ignore").rstrip()
+                if not clipped:
+                    continue
+                encoded = (clipped + "\n").encode("utf-8")
+            base_name = f"{_safe_slug(trial_name, 'trial')}__{_safe_slug(path.stem, 'draft')}"
+            filename = f"{base_name}.md"
+            suffix = 2
+            while filename in used_names:
+                filename = f"{base_name}-{suffix}.md"
+                suffix += 1
+            used_names.add(filename)
+            target_path = destination / filename
+            target_path.write_bytes(encoded)
+            total_bytes += len(encoded)
+            collected.append(
+                {
+                    "file": f"rollout/skill-drafts/{filename}",
+                    "task_name": task_name,
+                    "trial_name": trial_name,
+                    "draft_name": path.stem,
+                    "bytes": len(encoded),
+                    "truncated": truncated,
+                }
+            )
+    return collected
 
 
 def _positive_int(value: object, default: int) -> int:
@@ -258,6 +363,84 @@ def _run_harbor(
     return {"cancelled": 130, "timed_out": 124, "trial_limit": 125}.get(reason, process.returncode)
 
 
+def _select_epoch_shuffle_tasks(
+    all_train: list[str],
+    budget_tasks: int,
+    *,
+    seed: object,
+    batch_index: int,
+) -> list[str]:
+    """Deterministic epoch-shuffled non-overlapping minibatch sampler (GEPA EpochShuffledBatchSampler)."""
+    n_tasks = len(all_train)
+    if n_tasks == 0:
+        return []
+    effective_budget = min(max(1, budget_tasks), n_tasks)
+    epoch_cache: dict[int, list[str]] = {}
+
+    def _epoch_order(epoch: int) -> list[str]:
+        if epoch not in epoch_cache:
+            epoch_cache[epoch] = sorted(
+                all_train,
+                key=lambda name: hashlib.sha256(f"{seed}:epoch:{epoch}\0{name}".encode()).hexdigest(),
+            )
+        return epoch_cache[epoch]
+
+    position = max(0, batch_index) * effective_budget
+    selected: list[str] = []
+    seen: set[str] = set()
+    while len(selected) < effective_budget:
+        epoch, offset = divmod(position, n_tasks)
+        task_name = _epoch_order(epoch)[offset]
+        position += 1
+        if task_name in seen:
+            continue
+        seen.add(task_name)
+        selected.append(task_name)
+    return selected
+
+
+def _resolve_epoch_batch_index(jobs_root: Path, genid: str, attempt: int) -> int:
+    """Persistently advance epoch_shuffle batch indices across generations and resamples."""
+    cursor_path = jobs_root / "epoch-cursor.json"
+    state: dict[str, Any] = {"next_batch_index": 0, "gen_starts": {}}
+    if cursor_path.is_file():
+        try:
+            loaded = json.loads(cursor_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            loaded = None
+        if isinstance(loaded, dict):
+            if isinstance(loaded.get("next_batch_index"), int) and not isinstance(loaded.get("next_batch_index"), bool):
+                state["next_batch_index"] = max(0, loaded["next_batch_index"])
+            if isinstance(loaded.get("gen_starts"), dict):
+                state["gen_starts"] = {
+                    str(k): max(0, int(v))
+                    for k, v in loaded["gen_starts"].items()
+                    if isinstance(v, int) and not isinstance(v, bool)
+                }
+    gen_key = str(genid)
+    gen_starts = state["gen_starts"]
+    if gen_key in gen_starts:
+        start_index = gen_starts[gen_key]
+    else:
+        start_index = state["next_batch_index"]
+        gen_starts[gen_key] = start_index
+    batch_index = start_index + max(0, attempt)
+    state["next_batch_index"] = max(state["next_batch_index"], batch_index + 1)
+    cursor_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cursor_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_path.replace(cursor_path)
+    return batch_index
+
+
+def _fallback_epoch_batch_index(sampling_key: str) -> int:
+    tail = sampling_key.rsplit(":", 1)[-1]
+    digits = "".join(ch for ch in tail if ch.isdigit())
+    if digits:
+        return max(0, int(digits) - 1)
+    return 0
+
+
 def _select_train_tasks(
     manifest_path: Path,
     dataset: str,
@@ -266,6 +449,8 @@ def _select_train_tasks(
     *,
     sampling: str = "head",
     sampling_key: str = "0",
+    seed: object = 0,
+    batch_index: int | None = None,
 ) -> list[str]:
     """Resolve a bounded train batch, optionally preserving an exact prior batch."""
     all_train, _ = select_dataset_tasks(manifest_path, dataset, "train", limit=None)
@@ -277,8 +462,16 @@ def _select_train_tasks(
                 all_train,
                 key=lambda name: hashlib.sha256(f"{sampling_key}\0{name}".encode()).hexdigest(),
             )
+        elif sampling == "epoch_shuffle":
+            effective_index = _fallback_epoch_batch_index(sampling_key) if batch_index is None else batch_index
+            return _select_epoch_shuffle_tasks(
+                all_train,
+                budget_tasks,
+                seed=seed,
+                batch_index=effective_index,
+            )
         else:
-            raise ValueError("task_sampling must be 'head' or 'generation_shuffle'")
+            raise ValueError("task_sampling must be 'head', 'generation_shuffle', or 'epoch_shuffle'")
         return ordered[:budget_tasks]
     if (
         not isinstance(requested, list)

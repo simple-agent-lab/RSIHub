@@ -13,5 +13,6 @@ candidate snapshot the evaluation engine mounts. Follow the same rule in any
 custom seed: resolving files relative to `__file__` silently reads the parent
 candidate during admission minibatch runs.
 
-Pair this test-oriented seed with the `gepa_local` recipe and a local task
-directory to smoke-test a fully local evolution loop.
+Pair this test-oriented seed with the `tests/fixtures/recipes/gepa-local-smoke`
+fixture recipe and a local task directory to smoke-test a fully local evolution
+loop.

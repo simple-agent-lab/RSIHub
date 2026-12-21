@@ -1,0 +1,87 @@
+experiment:
+  id: aevolve_miniswe
+  max_generations: 20
+  target_score: null
+  budget_usd: 150
+  children_per_gen: 1
+  mode: driver
+  seed: 0
+target:
+  seed: https://github.com/SWE-agent/mini-swe-agent.git
+  revision: 388da74aad620a384ab47669b17c52133e30e7c3
+  generate_lock: true
+surface:
+  include:
+    - target/**
+  exclude: []
+operators:
+  select: {operator: greedy, timeout_s: 600, config: {tie_break: latest}}
+  rollout:
+    operator: harbor
+    timeout_s: 3600
+    config:
+      budget_tasks: 10
+      task_sampling: epoch_shuffle
+      collect_skill_drafts: true
+      n_concurrent: 4
+      agent_setup_timeout_multiplier: 1
+      max_retries: 1
+  analyze:
+    operator: failure_patterns
+    timeout_s: 3600
+    config:
+      history_cycles: 2
+      max_observations: 30
+      max_chars: 30000
+  mutate:
+    operator: aevolve
+    timeout_s: 3600
+    config:
+      trajectory_only: false
+      expose_gate_data: false
+      enforce_layer_scope: true
+      runner: harbor
+      agent: codex
+      model: gpt-5.4
+      environment: docker
+      image: evolve-mutate-codex:20260818-codex0146
+      agent_kwargs: {reasoning_effort: xhigh}
+      editable_roots: [target]
+      evolve_prompts: true
+      evolve_skills: true
+      evolve_memory: true
+      prompt_path: target/src/minisweagent/config/mini.yaml
+      skills_dir: target/skills
+      memory_dir: target/memory
+      required_placeholders:
+        - "{{task}}"
+      history_cycles: 2
+      max_observations: 30
+      feedback_chars: 300
+      max_retries: 1
+  gate: {operator: hillclimb, timeout_s: 600, config: {strict: false}}
+  record: {operator: jsonl, timeout_s: 600, config: {}}
+  timeout_s: 600
+evaluator:
+  engine: harbor
+  model: openai/gpt-5.4-2026-03-05
+  runtime:
+    candidate: {variant: uv, project: target, python: "3.12"}
+  dataset: terminal-bench@2.0
+  agent: evolve.integrations.harbor.miniswe_candidate:CandidateMiniSweAgent
+  split: {counts: {train: 50, gate: 19, sealed: 20}, seed: 0, membership_sha256: 771e824b318de3c7011cfbd08f0b79aa5d993a8143e2bafb78c690f3121e781a}
+  sampling: static
+  tasks_per_round: 19
+  anchor: {final: true, every_rounds: 0}
+  repetitions: 1
+  n_concurrent: 4
+  agent_setup_timeout_multiplier: 1
+  max_retries: 1
+  benchmark_timeout_is_zero: true
+  partial_floor: 0.8
+  agent_env:
+    MINISWE_STEP_LIMIT: "100"
+    MINISWE_REASONING_EFFORT: "high"
+    MINISWE_COST_LIMIT: "3.0"
+    MINISWE_MAX_OUTPUT_LIMIT: "10000"
+    MINISWE_ENV_TIMEOUT: "30"

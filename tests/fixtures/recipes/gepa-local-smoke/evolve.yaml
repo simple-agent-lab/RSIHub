@@ -1,5 +1,5 @@
 experiment:
-  id: gepa_local
+  id: gepa-local-smoke
   max_generations: 8
   target_score: null
   budget_usd: 10

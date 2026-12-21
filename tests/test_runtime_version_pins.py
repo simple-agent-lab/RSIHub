@@ -51,10 +51,6 @@ def test_shipped_mutation_image_tags_match_their_role():
         mutate = recipe["operators"].get("mutate", {}).get("config", {})
         image = mutate.get("image", "")
         if image.startswith("evolve-mutate-codex:"):
-            role = "CODEX_RESEARCH" if path.parent.name == "hyperagents_codex_tbench_full" else "CODEX_MUTATE"
-            assert image == PINS[role + "_IMAGE"]
-            if role == "CODEX_RESEARCH":
-                assert mutate["agent_kwargs"]["version"] == PINS[role + "_VERSION"]
-                assert recipe["evaluator"]["agent_kwargs"]["version"] == PINS[role + "_VERSION"]
+            assert image == PINS["CODEX_MUTATE_IMAGE"]
         if image.startswith("evolve-mutate-app:"):
             assert image == PINS["MINISWE_IMAGE"]

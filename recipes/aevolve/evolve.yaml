@@ -13,15 +13,31 @@ surface:
     - target/**
   exclude: []
 operators:
-  select: {operator: greedy, timeout_s: 600, config: {}}
-  rollout: {operator: harbor, timeout_s: 3600, config: {budget_tasks: 10, n_concurrent: 4, agent_setup_timeout_multiplier: 1, max_retries: 1}}
-  analyze: {operator: trajectory_only, timeout_s: 3600, config: {history_cycles: 2, max_observations: 30, max_chars: 30000, judge_max_concurrent: 4, judge_retry_attempts: 1, judge_timeout_s: 600}}
+  select: {operator: greedy, timeout_s: 600, config: {tie_break: latest}}
+  rollout:
+    operator: harbor
+    timeout_s: 3600
+    config:
+      budget_tasks: 10
+      task_sampling: epoch_shuffle
+      collect_skill_drafts: true
+      n_concurrent: 4
+      agent_setup_timeout_multiplier: 1
+      max_retries: 1
+  analyze:
+    operator: failure_patterns
+    timeout_s: 3600
+    config:
+      history_cycles: 2
+      max_observations: 30
+      max_chars: 30000
   mutate:
     operator: aevolve
     timeout_s: 3600
     config:
-      trajectory_only: true
+      trajectory_only: false
       expose_gate_data: false
+      enforce_layer_scope: true
       runner: harbor
       agent: codex
       model: gpt-5.4
@@ -39,16 +55,16 @@ operators:
       max_observations: 30
       feedback_chars: 300
       max_retries: 1
-  gate: {operator: hillclimb, timeout_s: 600, config: {strict: true}}
+  gate: {operator: hillclimb, timeout_s: 600, config: {strict: false}}
   record: {operator: jsonl, timeout_s: 600, config: {}}
   timeout_s: 600
 evaluator:
   engine: harbor
-  dataset: terminal-bench-2-30-v1
+  dataset: terminal-bench@2.0
   agent: target.agent:HarborAgent
-  split: {train: 0.5, gate: 0.4, sealed: 0.1, seed: 0}
+  split: {counts: {train: 50, gate: 19, sealed: 20}, seed: 0, membership_sha256: 771e824b318de3c7011cfbd08f0b79aa5d993a8143e2bafb78c690f3121e781a}
   sampling: static
-  tasks_per_round: 10
+  tasks_per_round: 19
   anchor: {final: true, every_rounds: 0}
   repetitions: 1
   n_concurrent: 4

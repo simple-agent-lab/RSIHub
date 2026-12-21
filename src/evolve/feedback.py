@@ -11,6 +11,7 @@ operator. This is the one home for the logic — `library/observe/*` is deleted.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,138 @@ Row = dict[str, Any]
 def _write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+_SAFE_GENID = re.compile(r"[A-Za-z0-9_.-]+")
+_MAX_HISTORY_DIFFS = 32
+_MAX_HISTORY_DIFF_BYTES = 32_768
+_MAX_HISTORY_DIFF_TOTAL_BYTES = 262_144
+
+
+def _is_anchor_row(row: Row) -> bool:
+    return row.get("purpose") == "anchor" or row.get("kind") == "anchor"
+
+
+def _archive_summary(rows: list[Row], diff_paths: dict[str, str]) -> list[Row]:
+    summary: list[Row] = []
+    for row in rows:
+        if _is_anchor_row(row):
+            continue
+        genid = str(row.get("genid") or "")
+        entry: Row = {
+            "genid": row.get("genid"),
+            "parent": row.get("parent"),
+            "tag": row.get("tag"),
+            "status": row.get("status"),
+            "valid_parent": row.get("valid_parent"),
+            "score": row.get("score"),
+            "mutated": list(row["mutated"]) if isinstance(row.get("mutated"), list) else [],
+            "reason": row.get("reason"),
+            "note": row.get("note"),
+        }
+        if isinstance(row.get("experience_record"), str):
+            entry["experience_record"] = row["experience_record"]
+        if genid in diff_paths:
+            entry["diff"] = diff_paths[genid]
+        summary.append(entry)
+    return summary
+
+
+def _generation_diff_text(workspace: Path, row: Row) -> str:
+    genid = str(row.get("genid") or "")
+    parent = row.get("parent")
+    tag = row.get("tag")
+    if parent is not None and tag:
+        try:
+            if tag_exists(workspace, str(tag)) and tag_exists(workspace, f"gen/{parent}"):
+                diff = git_stdout(workspace, "diff", f"gen/{parent}", str(tag))
+                if diff:
+                    return diff + ("" if diff.endswith("\n") else "\n")
+        except Exception:
+            pass
+    if genid and _SAFE_GENID.fullmatch(genid):
+        patch_path = workspace / "runs" / f"gen-{genid}" / "mutate" / "patch.diff"
+        if patch_path.is_file() and not patch_path.is_symlink():
+            try:
+                text = patch_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return ""
+            if text:
+                return text + ("" if text.endswith("\n") else "\n")
+    return ""
+
+
+def _write_history_diffs(
+    workspace: Path,
+    feedback: Path,
+    rows: list[Row],
+    *,
+    max_diffs: int = _MAX_HISTORY_DIFFS,
+    max_diff_bytes: int = _MAX_HISTORY_DIFF_BYTES,
+    max_total_bytes: int = _MAX_HISTORY_DIFF_TOTAL_BYTES,
+) -> tuple[list[str], dict[str, str]]:
+    diffs_dir = feedback / "history-diffs"
+    if diffs_dir.is_symlink():
+        diffs_dir.unlink()
+    elif diffs_dir.exists():
+        shutil.rmtree(diffs_dir)
+    diffs_dir.mkdir(parents=True, exist_ok=True)
+
+    entries: list[Row] = []
+    manifest_paths: list[str] = []
+    diff_by_genid: dict[str, str] = {}
+    seen_genids: set[str] = set()
+    total_bytes = 0
+
+    for row in reversed(rows):
+        if len(entries) >= max_diffs or total_bytes >= max_total_bytes:
+            break
+        if _is_anchor_row(row):
+            continue
+        genid = str(row.get("genid") or "")
+        if not genid or genid == "0" or row.get("parent") is None:
+            continue
+        if genid in seen_genids or not _SAFE_GENID.fullmatch(genid):
+            continue
+        seen_genids.add(genid)
+        diff_text = _generation_diff_text(workspace, row)
+        if not diff_text.strip():
+            continue
+        encoded = diff_text.encode("utf-8")
+        remaining = max_total_bytes - total_bytes
+        budget = min(max_diff_bytes, remaining)
+        if budget <= 0:
+            break
+        truncated = len(encoded) > budget
+        if truncated:
+            marker = b"\n...[diff truncated]...\n"
+            kept = max(0, budget - len(marker))
+            clipped = encoded[:kept].decode("utf-8", errors="ignore").rstrip("\n").encode("utf-8")
+            encoded = clipped + marker
+        filename = f"gen-{genid}.diff"
+        (diffs_dir / filename).write_bytes(encoded)
+        total_bytes += len(encoded)
+        relative_to_feedback = f"history-diffs/{filename}"
+        diff_by_genid[genid] = relative_to_feedback
+        manifest_paths.append(f"feedback/{relative_to_feedback}")
+        entries.append(
+            {
+                "genid": genid,
+                "parent": row.get("parent"),
+                "status": row.get("status"),
+                "valid_parent": row.get("valid_parent"),
+                "score": row.get("score"),
+                "mutated": list(row["mutated"]) if isinstance(row.get("mutated"), list) else [],
+                "diff": relative_to_feedback,
+                "bytes": len(encoded),
+                "truncated": truncated,
+            }
+        )
+
+    entries.reverse()
+    manifest_paths.reverse()
+    _write_json(diffs_dir / "index.json", entries)
+    return ["feedback/history-diffs/index.json", *manifest_paths], diff_by_genid
 
 
 def _lineage(rows: list[Row]) -> list[Row]:
@@ -204,6 +337,8 @@ def write_feedback_bundle(*, workspace: Path, run_dir: Path, history_k: int = 8)
     evidence_files.append("feedback/evidence/history.json")
     _write_json(feedback / "evaluation_diagnostics.json", _evaluation_diagnostics(rows, history_k))
     (feedback / "last_accepted.diff").write_text(_latest_accepted_diff(workspace, rows))
+    history_diff_paths, diff_by_genid = _write_history_diffs(workspace, feedback, rows)
+    _write_json(feedback / "archive-summary.json", _archive_summary(rows, diff_by_genid))
 
     include, exclude = _surface_rule_lists(workspace)
     (feedback / "rules.md").write_text(
@@ -223,6 +358,7 @@ def write_feedback_bundle(*, workspace: Path, run_dir: Path, history_k: int = 8)
     history_link = "- [rollout and edit history](evidence/history.json)\n"
     (feedback / "index.md").write_text(
         "# Feedback Bundle\n\n"
+        "- [archive summary](archive-summary.json)\n"
         "- [lineage](lineage.json)\n"
         "- [attempts](attempts.md)\n"
         "- [failures](failures/)\n"
@@ -232,15 +368,18 @@ def write_feedback_bundle(*, workspace: Path, run_dir: Path, history_k: int = 8)
         f"{history_link}"
         "- [evaluation diagnostics](evaluation_diagnostics.json)\n"
         "- [last accepted diff](last_accepted.diff)\n"
+        "- [historical branch diffs](history-diffs/index.json)\n"
         "- [rules](rules.md)\n"
     )
     manifest = [
+        "feedback/archive-summary.json",
         "feedback/lineage.json",
         "feedback/index.md",
         "feedback/attempts.md",
         "feedback/failures/README.md",
         "feedback/evaluation_diagnostics.json",
         "feedback/last_accepted.diff",
+        *history_diff_paths,
         "feedback/rules.md",
     ]
     if trace_feedback:

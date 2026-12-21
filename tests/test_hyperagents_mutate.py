@@ -95,7 +95,8 @@ def test_hyperagents_prompt_points_to_evolvable_codebase_and_prior_artifacts(tmp
 
     assert module.PROMPT.startswith("# HyperAgents")
     assert "Repository: /app/task/workspace" in prompt
-    assert "Archive: /app/task/workspace/archive.jsonl" in prompt
+    assert "Archive: /app/task/workspace/runs/gen-1/feedback/archive-summary.json" in prompt
+    assert "Historical branch diffs: /app/task/workspace/runs/gen-1/feedback/history-diffs" in prompt
     assert "Prior generation artifacts: /app/task/workspace/runs" in prompt
     assert "Feedback bundle: /app/task/workspace/runs/gen-1/feedback" in prompt
     assert "Complete history: /app/task/workspace/runs/gen-1/feedback/evidence/history.json" in prompt
@@ -108,6 +109,7 @@ def test_hyperagents_prompt_points_to_evolvable_codebase_and_prior_artifacts(tmp
     assert "1. Read `/app/task/workspace/runs/gen-1/feedback/index.md`" in prompt
     assert "/app/task/workspace/runs/gen-1/feedback/evidence/selected.md" in prompt
     assert "/app/task/workspace/runs/gen-1/feedback/last_accepted.diff" in prompt
+    assert "/app/task/workspace/runs/gen-1/feedback/history-diffs/index.json" in prompt
     assert "/app/task/workspace/runs/gen-1/analyze/evidence" in prompt
     assert "/app/task/workspace/runs/gen-1/rollout" in prompt
     assert "SELECTED TRACE EVIDENCE" not in prompt

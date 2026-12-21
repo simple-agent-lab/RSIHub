@@ -15,7 +15,7 @@ surface:
     - target/dsh_trajectory.py
     - target/runners/**
 operators:
-  select: {operator: score_child_prop, config: {seed: 0}}
+  select: {operator: score_child_prop, config: {seed: 0, child_count_mode: valid_parents, select_source: latest_valid}}
   rollout: {operator: parent_evaluation, timeout_s: 600, config: {field_limit: 2000}}
   analyze: {operator: trace_browser, timeout_s: 600, config: {max_chars: 30000}}
   mutate: {operator: hyperagents, timeout_s: 7200, config: {runner: local, command: "python3 target/runners/mutate_local.py", editable_roots: [target], expose_gate_data: false, max_retries: 1}}

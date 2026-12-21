@@ -3,16 +3,30 @@
 import math
 
 from evolve.frozen import sdk
+from evolve.frozen.config import string
 from evolve.frozen.interfaces import SelectOperator, SelectResult
-from library.select._config import SELECT_CONFIG as CONFIG
+from library.select._config import SELECT_CONFIG
+
+CONFIG = SELECT_CONFIG.extend(
+    {
+        "child_count_mode": string(
+            choices=("all", "valid_parents"),
+            description=(
+                "Which descendant rows count toward child_counts penalty "
+                "('all' counts every archive row; 'valid_parents' counts only admitted valid parents)."
+            ),
+        )
+    }
+)
 
 
-def selection_weights(parents, rows):
+def selection_weights(parents, rows, *, child_count_mode: str = "all"):
     candidates = {str(row["genid"]): row for row in parents}
     if not candidates:
         return []
     child_counts = {genid: 0 for genid in candidates}
-    for row in rows:
+    counted_rows = parents if child_count_mode == "valid_parents" else rows
+    for row in counted_rows:
         parent = str(row.get("parent"))
         if parent in child_counts:
             child_counts[parent] += 1
@@ -30,7 +44,8 @@ def selection_weights(parents, rows):
 
 class ScoreChildProportionalSelect(SelectOperator):
     def pick(self, archive, ctx) -> SelectResult:
-        weighted = selection_weights(archive.valid_parents(), archive.rows())
+        child_count_mode = str(getattr(ctx, "config", {}).get("child_count_mode") or "all")
+        weighted = selection_weights(archive.valid_parents(), archive.rows(), child_count_mode=child_count_mode)
         if not weighted:
             raise RuntimeError("score_child_prop found no valid scored parents")
         genids = [genid for genid, _weight in weighted]

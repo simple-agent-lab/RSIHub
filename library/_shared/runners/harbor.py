@@ -48,6 +48,8 @@ _RETRY_EXCLUDE_EXCEPTIONS = (
 )
 _VISIBLE_RUN_INPUTS = ("rollout", "analyze", "feedback")
 _HIDDEN_WORKSPACE_ROOTS = {".git", ".venv", "runs", "artifacts", "archive.jsonl", _EVAL_RECEIPT, "evaluator"}
+_EPHEMERAL_CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis"})
+_EPHEMERAL_CACHE_SUFFIXES = (".pyc", ".pyo")
 _TASK_IDENTIFIER_CHARACTERS = rb"A-Za-z0-9_.-"
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth(?:orization)?|secret|password))\b"
@@ -133,12 +135,25 @@ def _ignored_checkout_paths(checkout: Path) -> set[str]:
     return {path.rstrip("/") for path in result.stdout.split("\0") if path}
 
 
+def _is_ephemeral_cache_path(relative: Path) -> bool:
+    if not relative.parts:
+        return False
+    if any(part in _EPHEMERAL_CACHE_DIRS for part in relative.parts):
+        return True
+    name = relative.name
+    return name.endswith(_EPHEMERAL_CACHE_SUFFIXES) or name == ".coverage" or name.startswith(".coverage.")
+
+
 def _checkout_copy_ignore(checkout: Path, ignored: set[str]):
     root = checkout.resolve()
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         relative = Path(directory).resolve().relative_to(root)
-        return {name for name in names if (relative / name).as_posix() in ignored}
+        return {
+            name
+            for name in names
+            if (relative / name).as_posix() in ignored or _is_ephemeral_cache_path(relative / name)
+        }
 
     return ignore
 
@@ -148,7 +163,11 @@ def _copy_checkout_inputs(checkout: Path, workspace: Path, excluded_roots: set[s
     ignore = _checkout_copy_ignore(checkout, ignored)
     for source in checkout.iterdir():
         relative = source.relative_to(checkout).as_posix()
-        if source.name not in excluded_roots and relative not in ignored:
+        if (
+            source.name not in excluded_roots
+            and relative not in ignored
+            and not _is_ephemeral_cache_path(Path(source.name))
+        ):
             _copy_tree(source, workspace / source.name, ignore=ignore)
 
 
@@ -174,10 +193,11 @@ def _runs_ignore(runs_root: Path):
 def _manifest_ignored(relative: Path) -> bool:
     if not relative.parts:
         return False
-    return relative.parts[0] in {".git", ".venv", "runs", "artifacts"} or relative.as_posix() in {
-        "archive.jsonl",
-        _EVAL_RECEIPT,
-    }
+    return (
+        relative.parts[0] in {".git", ".venv", "runs", "artifacts"}
+        or relative.as_posix() in {"archive.jsonl", _EVAL_RECEIPT}
+        or _is_ephemeral_cache_path(relative)
+    )
 
 
 def _tree_manifest(root: Path) -> dict[str, tuple[str, str]]:
@@ -487,7 +507,9 @@ def _copy_returned_tree(checkout: Path, source: Path, destination: Path, relativ
     for child in source.iterdir():
         child_relative = relative / child.name
         mode = child.lstat().st_mode
-        if _git_ignored(checkout, child_relative, directory=stat.S_ISDIR(mode)):
+        if _is_ephemeral_cache_path(child_relative) or _git_ignored(
+            checkout, child_relative, directory=stat.S_ISDIR(mode)
+        ):
             continue
         if stat.S_ISLNK(mode):
             raise RuntimeError(f"Harbor mutate runner does not accept symlinks: {child}")
@@ -750,6 +772,38 @@ def _harbor_process_env(
     return runtime.process_environment(sanitized)
 
 
+EDITABLE_MUTATE_AGENT_SOURCE_ENV = "EVOLVE_EDITABLE_MUTATE_AGENT_SOURCE"
+
+
+def resolve_editable_mutate_agent_source(checkout: Path, config: Mapping[str, Any]) -> str | None:
+    """Resolve an optional checkout-relative editable mutate agent source directory."""
+    raw = config.get("editable_mutate_agent_source")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("editable_mutate_agent_source must be a string")
+    value = raw.strip()
+    if not value:
+        return None
+    root = checkout.resolve()
+    if value == "auto":
+        default_meta = checkout / "operators" / "mutate_agent"
+        if default_meta.is_dir() and not default_meta.is_symlink():
+            return "operators/mutate_agent"
+        if (checkout / "target" / "src" / "minisweagent").is_dir() or (checkout / "target" / "minisweagent").is_dir():
+            return "target"
+        return None
+    relative = Path(value)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"editable_mutate_agent_source must be checkout-relative: {value}")
+    resolved = (checkout / relative).resolve()
+    if root not in resolved.parents:
+        raise ValueError(f"editable_mutate_agent_source escaped the checkout: {value}")
+    if not resolved.is_dir() or resolved.is_symlink():
+        raise ValueError(f"editable_mutate_agent_source directory does not exist: {relative.as_posix()}")
+    return relative.as_posix()
+
+
 def _installed_miniswe_config_command(
     harbor: list[str],
     source: Path,
@@ -761,8 +815,12 @@ def _installed_miniswe_config_command(
     *,
     artifact: str | None,
     agent_timeout_s: float | None,
+    checkout: Path | None = None,
 ) -> list[str]:
     agent_env = _agent_env(config)
+    editable_rel = resolve_editable_mutate_agent_source(checkout, config) if checkout is not None else None
+    if editable_rel:
+        agent_env[EDITABLE_MUTATE_AGENT_SOURCE_ENV] = f"/app/task/workspace/{editable_rel}"
     agent: dict[str, Any] = {
         "name": str(config.get("agent")),
         "env": agent_env,
@@ -879,6 +937,8 @@ def _build_command(
     job_name: str,
     config: dict[str, Any],
     timeout_s: float,
+    *,
+    checkout: Path | None = None,
 ) -> list[str]:
     agent = str(config.get("agent") or "codex")
     if is_installed_miniswe_agent(agent):
@@ -892,8 +952,12 @@ def _build_command(
             config,
             artifact=_ARTIFACT_SOURCE,
             agent_timeout_s=timeout_s,
+            checkout=checkout,
         )
     command = _base_command(harbor, bundle.task_root, prompt_path, jobs_root, tasks_dir, job_name, config)
+    editable_rel = resolve_editable_mutate_agent_source(checkout, config) if checkout is not None else None
+    if editable_rel:
+        command.extend(["--ae", f"{EDITABLE_MUTATE_AGENT_SOURCE_ENV}=/app/task/workspace/{editable_rel}"])
     workdir_index = command.index("--workdir")
     command[workdir_index + 1] = _HARBOR_WORKDIR
     tasks_index = command.index("--tasks-dir")
@@ -1278,7 +1342,8 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             "the complete workspace artifact passes the surface gate. User and prior-generation durable artifacts "
             "are read-only from the runner's perspective. "
             "Before finishing, remove generated virtual environments and caches inside editable roots (for example "
-            "target/.venv, __pycache__, and .pytest_cache); returned editable roots must contain no symlinks.\n"
+            "target/.venv, __pycache__, .pytest_cache, .ruff_cache, and .mypy_cache); returned editable roots must "
+            "contain no symlinks.\n"
         )
         _write_json(
             harbor_root / "instruction-transport.json",
@@ -1293,6 +1358,7 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             job_name,
             ctx.config,
             ctx.timeout_s,
+            checkout=checkout,
         )
         _write_json(
             harbor_root / "command.json",

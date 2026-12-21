@@ -57,8 +57,8 @@ changing the mutation version; the helper rejects a mismatch with a reserved
 built-in tag. Availability of the selected package is checked during the build.
 For other mutation adapters, prepare the image yourself.
 
-Existing recipes keep mutation Codex 0.146.0 and seed Codex 0.143.0 defaults.
-`hyperagents_codex_tbench_full` explicitly selects 0.149.0 for both roles.
+Existing Codex recipes keep mutation Codex 0.146.0 and seed Codex 0.143.0 defaults
+(custom recipes can explicitly pin a different `agent_kwargs.version` for either role).
 The outer Codex controller is separate: its `--require-version` option defaults
 to 0.149.0 and checks the installed host CLI; it does not install it.
 Initialize a fresh workspace to apply recipe changes; existing frozen experiment

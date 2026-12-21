@@ -92,11 +92,12 @@ every unmet precondition as one checklist. The preconditions it checks and
 
 - `EVOLVE_RUNTIME_DIGEST` must name the immutable evaluator runtime before
   `init` runs; there is no default.
-- The public recipes are `aevolve`, `ahe`, `gepa`, `gepa_local`, `hill_climb`,
-  and `hyperagents`; `gepa` is the default and evolves the built-in seed with
-  no external clone. `gepa_local` runs real trials as local processes with no
-  container runtime or model key and is the fastest way to exercise the full
-  loop. Smoke recipes are test fixtures, not experiment choices.
+- The public Terminal-Bench 2.0 recipes pair Codex and MiniSWE variants for
+  `aevolve` / `aevolve_miniswe`, `ahe_codex` / `ahe`, `gepa` / `gepa_miniswe`,
+  `hill_climb_codex` / `hill_climb`, and `hyperagents_codex` / `hyperagents`
+  (plus `hyperagents_dsh`); `gepa` is the default and evolves the built-in seed
+  with no external clone. Smoke recipes live under `tests/fixtures/recipes/`
+  and are test fixtures, not experiment choices.
 - `--seed` needs a real local directory or git URL; built-in test seeds are
   rejected outside the test suite.
 - A recipe with `evaluator/doctor.json` opts into a frozen evaluator readiness

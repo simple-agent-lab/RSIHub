@@ -55,8 +55,20 @@ def main():
                 prompt = artifact / "target/knowledge.md"
             if not prompt.exists():
                 prompt = artifact / "target/src/minisweagent/config/mini.yaml"
-            prompt.write_text(prompt.read_text() + f"\n# {MARKER}\n")
             config = (artifact / "evolve.yaml").read_text()
+            if prompt.name == "mini.yaml" and "operator: gepa\n" in config:
+                import re
+
+                import yaml
+
+                data = yaml.safe_load(prompt.read_text())
+                task_text = (source / "instruction.md").read_text() if (source / "instruction.md").is_file() else ""
+                match = re.search(r"`(agent|model)\.([a-z_]+)`", task_text)
+                section, field = (match.group(1), match.group(2)) if match else ("agent", "system_template")
+                data[section][field] = str(data[section][field]) + f"\n# {MARKER}"
+                prompt.write_text(yaml.safe_dump(data, sort_keys=False))
+            else:
+                prompt.write_text(prompt.read_text() + f"\n# {MARKER}\n")
             if "operator: ahe\n" in config:
                 write(
                     artifact / "target/.ahe-change-manifest.json",
