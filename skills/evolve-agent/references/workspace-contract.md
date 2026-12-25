@@ -93,8 +93,10 @@ every unmet precondition as one checklist. The preconditions it checks and
 - `EVOLVE_RUNTIME_DIGEST` must name the immutable evaluator runtime before
   `init` runs; there is no default.
 - The public Terminal-Bench 2.0 recipes pair Codex and MiniSWE variants for
-  `aevolve` / `aevolve_miniswe`, `ahe_codex` / `ahe`, `gepa` / `gepa_miniswe`,
-  `hill_climb_codex` / `hill_climb`, and `hyperagents_codex` / `hyperagents`
+  `aevolve` / `aevolve_miniswe`, `ahe_codex` / `ahe`, `darwinx_codex` / `darwinx`,
+  `gepa` / `gepa_miniswe`, `hill_climb_codex` / `hill_climb`,
+  `hyperagents_codex` / `hyperagents`, `meta_harness_codex` / `meta_harness`,
+  `modular_rsi_codex` / `modular_rsi`, and `rrsi_codex` / `rrsi`
   (plus `hyperagents_dsh`); `gepa` is the default and evolves the built-in seed
   with no external clone. Smoke recipes live under `tests/fixtures/recipes/`
   and are test fixtures, not experiment choices.

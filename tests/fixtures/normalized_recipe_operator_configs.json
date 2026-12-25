@@ -215,6 +215,96 @@
       "seed": 0
     }
   },
+  "darwinx": {
+    "analyze": {},
+    "gate": {
+      "regression_budget": 0.0
+    },
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "max_retries": 1,
+      "model": "gpt-5.4",
+      "runner": "harbor"
+    },
+    "record": {},
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 64000,
+      "max_retries": 1,
+      "n_attempts": 3,
+      "n_concurrent": 10,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "broaden_probability": 0.5,
+      "merge_every": 3,
+      "seed": 0
+    },
+    "validate": {
+      "probe_attempts": 5,
+      "regression_budget": 0.0,
+      "review_timeout_s": 1200.0
+    }
+  },
+  "darwinx_codex": {
+    "analyze": {},
+    "gate": {
+      "regression_budget": 0.0
+    },
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "max_retries": 1,
+      "model": "gpt-5.4",
+      "runner": "harbor"
+    },
+    "record": {},
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 64000,
+      "max_retries": 1,
+      "n_attempts": 3,
+      "n_concurrent": 5,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "broaden_probability": 0.5,
+      "merge_every": 3,
+      "seed": 0
+    },
+    "validate": {
+      "probe_attempts": 5,
+      "regression_budget": 0.0,
+      "review_timeout_s": 1200.0
+    }
+  },
   "gepa": {
     "analyze": {
       "components": {
@@ -612,5 +702,327 @@
       "select_source": "latest_valid"
     },
     "validate": {}
+  },
+  "meta_harness": {
+    "analyze": {},
+    "gate": {},
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "max_retries": 1,
+      "model": "gpt-5.4",
+      "runner": "harbor"
+    },
+    "record": {},
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 64000,
+      "max_retries": 1,
+      "n_attempts": 2,
+      "n_concurrent": 10,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "seed": 0
+    },
+    "validate": {}
+  },
+  "meta_harness_codex": {
+    "analyze": {},
+    "gate": {},
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "max_retries": 1,
+      "model": "gpt-5.4",
+      "runner": "harbor"
+    },
+    "record": {},
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 64000,
+      "max_retries": 1,
+      "n_attempts": 2,
+      "n_concurrent": 5,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "seed": 0
+    },
+    "validate": {}
+  },
+  "modular_rsi": {
+    "analyze": {
+      "analysis_timeout_s": 1200.0,
+      "batch_size": 10
+    },
+    "gate": {},
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "max_modules": 5,
+      "max_retries": 1,
+      "model": "gpt-5.4",
+      "review_timeout_s": 900.0,
+      "runner": "harbor",
+      "smoke_tasks": 2
+    },
+    "record": {},
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 64000,
+      "max_retries": 1,
+      "n_attempts": 3,
+      "n_concurrent": 10,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "seed": 0,
+      "tie_break": "latest"
+    },
+    "validate": {}
+  },
+  "modular_rsi_codex": {
+    "analyze": {
+      "analysis_timeout_s": 1200.0,
+      "batch_size": 10
+    },
+    "gate": {},
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "max_modules": 5,
+      "max_retries": 1,
+      "model": "gpt-5.4",
+      "review_timeout_s": 900.0,
+      "runner": "harbor",
+      "smoke_tasks": 2
+    },
+    "record": {},
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 64000,
+      "max_retries": 1,
+      "n_attempts": 3,
+      "n_concurrent": 5,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "seed": 0,
+      "tie_break": "latest"
+    },
+    "validate": {}
+  },
+  "rrsi": {
+    "analyze": {
+      "analyst_timeout_s": 600.0,
+      "fallback_deterministic": true,
+      "field_limit": 3000,
+      "llm_mode": "auto",
+      "max_concurrent": 6,
+      "n_fail_traces": 30,
+      "n_success_traces": 6,
+      "pass_threshold": 1.0,
+      "timeout_per_task": 300.0
+    },
+    "gate": {
+      "beta0": 0.1,
+      "cost_metric": "auto",
+      "delta_z": 2.0,
+      "min_scoreable_fraction": 0.8,
+      "w_c": 15.0,
+      "w_n": 0.5,
+      "w_s": 0.0
+    },
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "b_max": 4,
+      "b_min": 1,
+      "critic_mode": "auto",
+      "critic_timeout_s": 600.0,
+      "delta_z": 2.0,
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "horizon": 20,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "m_draft": 1,
+      "max_retries": 1,
+      "memory_dir": "target/memory",
+      "model": "gpt-5.4",
+      "n_prune": 4,
+      "prompt_path": "target/src/minisweagent/config/mini.yaml",
+      "proposal_policy": "strict",
+      "repair_rounds": 5,
+      "runner": "harbor",
+      "skills_dir": "target/skills",
+      "stall_window": 3
+    },
+    "record": {
+      "cost_metric": "auto"
+    },
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 3000,
+      "max_retries": 1,
+      "n_concurrent": 10,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "cost_metric": "auto",
+      "seed": 0
+    },
+    "validate": {
+      "enforce_critic": true,
+      "enforce_edit_budget": true,
+      "enforce_reserved_slot": true,
+      "evaluate_train": true,
+      "prompt_path": "target/src/minisweagent/config/mini.yaml",
+      "required_placeholders": [
+        "{{task}}",
+        "{{error}}"
+      ]
+    }
+  },
+  "rrsi_codex": {
+    "analyze": {
+      "analyst_timeout_s": 600.0,
+      "fallback_deterministic": true,
+      "field_limit": 3000,
+      "llm_mode": "auto",
+      "max_concurrent": 5,
+      "n_fail_traces": 30,
+      "n_success_traces": 6,
+      "pass_threshold": 1.0,
+      "timeout_per_task": 300.0
+    },
+    "gate": {
+      "beta0": 0.1,
+      "cost_metric": "auto",
+      "delta_z": 2.0,
+      "min_scoreable_fraction": 0.8,
+      "w_c": 15.0,
+      "w_n": 0.5,
+      "w_s": 0.0
+    },
+    "mutate": {
+      "agent": "codex",
+      "agent_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "b_max": 4,
+      "b_min": 1,
+      "critic_mode": "auto",
+      "critic_timeout_s": 600.0,
+      "delta_z": 2.0,
+      "editable_roots": [
+        "target"
+      ],
+      "environment": "docker",
+      "expose_gate_data": false,
+      "horizon": 20,
+      "image": "evolve-mutate-codex:20260818-codex0146",
+      "m_draft": 1,
+      "max_retries": 1,
+      "model": "gpt-5.4",
+      "n_prune": 4,
+      "prompt_path": "target/prompt.md",
+      "proposal_policy": "strict",
+      "repair_rounds": 5,
+      "runner": "harbor",
+      "skills_dir": "target/skills",
+      "stall_window": 3
+    },
+    "record": {
+      "cost_metric": "auto"
+    },
+    "rollout": {
+      "agent_setup_timeout_multiplier": 1.0,
+      "agent_timeout_multiplier": 1.0,
+      "budget_tasks": 50,
+      "field_limit": 3000,
+      "max_retries": 1,
+      "n_concurrent": 5,
+      "pass_threshold": 1.0,
+      "reuse_completed": false,
+      "seed": 0,
+      "task_sampling": "head"
+    },
+    "select": {
+      "cost_metric": "auto",
+      "seed": 0
+    },
+    "validate": {
+      "enforce_critic": true,
+      "enforce_edit_budget": true,
+      "enforce_reserved_slot": true,
+      "evaluate_train": true,
+      "prompt_path": "target/prompt.md",
+      "required_placeholders": [
+        "{{ instruction }}"
+      ]
+    }
   }
 }

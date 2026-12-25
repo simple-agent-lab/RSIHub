@@ -32,6 +32,10 @@ def test_analyze_catalog_contains_only_supported_strategies() -> None:
         "gepa",
         "trace_browser",
         "trajectory_only",
+        "meta_harness",
+        "darwinx",
+        "modular_rsi",
+        "rrsi",
     }
 
 
@@ -44,7 +48,7 @@ def test_every_library_operator_describes_and_validates(operator: LibraryOperato
     assert description["config"]["additionalProperties"] is False
 
 
-@pytest.mark.parametrize("name", ["aevolve", "ahe", "gepa", "hyperagents"])
+@pytest.mark.parametrize("name", ["aevolve", "ahe", "gepa", "hyperagents", "rrsi"])
 def test_mutate_validators_normalize_command_as_a_strict_string(name: str) -> None:
     operator = resolve_operator("mutate", name)
     base = {"components": {"prompt": "target/prompt.md"}} if name == "gepa" else {}
@@ -62,7 +66,7 @@ def test_mutate_validators_normalize_command_as_a_strict_string(name: str) -> No
         )
 
 
-@pytest.mark.parametrize("name", ["aevolve", "ahe", "gepa", "hyperagents"])
+@pytest.mark.parametrize("name", ["aevolve", "ahe", "gepa", "hyperagents", "rrsi"])
 def test_mutate_operators_share_runner_normalization(name: str) -> None:
     operator_config: dict[str, object] = {
         "runner": "harbor",

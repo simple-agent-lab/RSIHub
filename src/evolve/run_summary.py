@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .archive import RECEIPT_CERTIFIED_FIELD, archive_path, merged_rows, verify_integrity
-from .config import load_config
+from .config import generation_fan_out, load_config
 from .git import git
 from .population import generation_number, tag_matches_candidate
 
@@ -88,7 +88,6 @@ def build_run_summary(workspace: Path, *, through: int) -> dict[str, Any]:
     target_reached_at = _target_reached_at(config, rows)
     experiment = config.get("experiment")
     configured_children = experiment.get("children_per_gen", 1) if isinstance(experiment, dict) else 1
-    children_per_gen = int(configured_children)
     for generation in range(through + 1):
         generation_rows = rows_by_generation.get(generation, [])
         if not generation_rows:
@@ -96,6 +95,7 @@ def build_run_summary(workspace: Path, *, through: int) -> dict[str, Any]:
                 findings.append(f"generation {generation}: no terminal row was recorded")
             continue
         if generation > 0 and (target_reached_at is None or generation <= target_reached_at):
+            children_per_gen = generation_fan_out(workspace, str(generation), int(configured_children))
             expected_genids = (
                 {str(generation)}
                 if children_per_gen == 1

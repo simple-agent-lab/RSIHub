@@ -1,0 +1,92 @@
+experiment:
+  id: darwinx_codex
+  max_generations: 20
+  target_score: null
+  children_per_gen: 1
+  mode: driver
+  seed: 0
+target:
+  seed: builtin-codex
+surface:
+  include:
+    - target/**
+  exclude: []
+operators:
+  select:
+    operator: darwinx
+    timeout_s: 600
+    config:
+      broaden_probability: 0.5
+      merge_every: 3
+  rollout:
+    operator: harbor
+    timeout_s: 86400
+    config:
+      budget_tasks: 50
+      task_sampling: head
+      n_concurrent: 5
+      agent_setup_timeout_multiplier: 1
+      agent_timeout_multiplier: 1
+      max_retries: 1
+      field_limit: 64000
+      n_attempts: 3
+  analyze:
+    operator: darwinx
+    timeout_s: 1800
+    config: {}
+  mutate:
+    operator: darwinx
+    timeout_s: 7200
+    config:
+      runner: harbor
+      expose_gate_data: false
+      agent: codex
+      model: gpt-5.4
+      environment: docker
+      image: evolve-mutate-codex:20260818-codex0146
+      editable_roots:
+      - target
+      agent_kwargs:
+        reasoning_effort: xhigh
+      max_retries: 1
+  validate:
+    operator: darwinx
+    timeout_s: 172800
+    config:
+      regression_budget: 0.0
+      probe_attempts: 5
+      review_timeout_s: 1200
+  gate:
+    operator: darwinx
+    timeout_s: 600
+    config:
+      regression_budget: 0.0
+  record:
+    operator: darwinx
+    timeout_s: 600
+    config: {}
+  timeout_s: 600
+evaluator:
+  engine: harbor
+  model: gpt-5.4
+  dataset: terminal-bench@2.0
+  agent: target.agent:HarborAgent
+  split:
+    counts:
+      train: 50
+      gate: 19
+      sealed: 20
+    seed: 0
+    membership_sha256: 771e824b318de3c7011cfbd08f0b79aa5d993a8143e2bafb78c690f3121e781a
+  sampling: static
+  tasks_per_round: 19
+  anchor:
+    final: true
+    every_rounds: 0
+  repetitions: 5
+  n_concurrent: 5
+  agent_setup_timeout_multiplier: 1
+  agent_timeout_multiplier: 1
+  max_retries: 1
+  benchmark_timeout_is_zero: true
+  partial_floor: 0.8

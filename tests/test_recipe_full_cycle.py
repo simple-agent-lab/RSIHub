@@ -29,6 +29,14 @@ RECIPES = (
     "hill_climb_codex",
     "hyperagents",
     "hyperagents_codex",
+    "meta_harness",
+    "meta_harness_codex",
+    "darwinx",
+    "darwinx_codex",
+    "modular_rsi",
+    "modular_rsi_codex",
+    "rrsi",
+    "rrsi_codex",
 )
 
 
@@ -91,8 +99,9 @@ def test_old_recipe_completes_generation_without_models(
     for key in ("GITHUB_ACTIONS", "FORCE_COLOR", "CODEX_AUTH_JSON_PATH", "CODEX_FORCE_AUTH_JSON"):
         env.pop(key, None)
     command = [sys.executable, str(FIXTURES / "offline.py"), "-m", "evolve"]
+    rounds = 3 if recipe.startswith("darwinx") else 2 if recipe.startswith(("meta_harness", "modular_rsi")) else 1
     result = subprocess.run(
-        [*command, "run", str(workspace), "--max-generations", "1"],
+        [*command, "run", str(workspace), "--max-generations", str(rounds)],
         env=env,
         capture_output=True,
         text=True,
@@ -101,19 +110,92 @@ def test_old_recipe_completes_generation_without_models(
     (tmp_path / "driver.log").write_text(result.stdout + result.stderr)
     assert result.returncode == 0, result.stdout + result.stderr
     rows = [json.loads(line) for line in (workspace / "archive.jsonl").read_text().splitlines()]
-    child = [row for row in rows if row.get("genid") == "1" and row.get("purpose") == "candidate"]
+    is_rrsi = recipe in {"rrsi", "rrsi_codex"}
+    first = "1-0" if is_rrsi else "1"
+    child = [row for row in rows if row.get("genid") == first and row.get("purpose") == "candidate"]
     assert child, result.stdout + result.stderr
     assert child[-1]["status"] == "complete"
-    assert child[-1]["score"] == 1.0
+    if recipe.startswith("darwinx"):
+        assert 0 < child[-1]["score"] < 1
+    else:
+        assert child[-1]["score"] == 1.0
     assert child[-1]["selection_eligible"] is True
     baseline = [row for row in rows if row.get("purpose") == "genesis"]
     assert baseline[-1]["score"] == 0.0
     assert all(row.get("cost_usd", 0) == 0 for row in rows)
-    run = workspace / "runs/gen-1"
+    run = workspace / f"runs/gen-{first}"
     assert json.loads((run / "gate.json").read_text())["valid_parent"] is True
     assert json.loads((run / "record/fields.json").read_text())
-    assert json.loads((workspace / "best_ever.json").read_text())["genid"] == "1"
+    best = json.loads((workspace / "best_ever.json").read_text())
+    assert best["score"] == 1.0
+    if recipe.startswith("darwinx"):
+        assert best["genid"] == "3"
+    elif not recipe.startswith("modular_rsi"):
+        assert best["genid"] == first
     analysis = json.loads((run / "analyze/summary.json").read_text())
+    second = workspace / "runs/gen-2"
+    if recipe.startswith("meta_harness"):
+        history = json.loads((second / "analyze/history.json").read_text())
+        assert [v["genid"] for v in history] == ["0", "1"]
+        assert [v["avg_pass_rate"] for v in history] == [0, 1]
+        assert all(
+            (workspace / v["source"]).is_dir() and len(json.loads((workspace / v["traces"]).read_text())) == 100
+            for v in history
+        )
+        assert json.loads((second / "analyze/frontier.json").read_text())["_best"]["genid"] == "1"
+        assert json.loads((second / "record/variant.json").read_text())["avg_pass_rate"] == 0
+    if recipe.startswith("darwinx"):
+        info = json.loads((run / "analyze/evidence.json").read_text())
+        assert info["focus"] == "verification" and len(info["cluster"]["tasks"]) == 50
+        promotion = json.loads((run / "validate/promotion.json").read_text())
+        assert promotion["confirmed"] and 0 < promotion["probe"]["gain"] < 50
+        assert (
+            len(json.loads((run / "validate/probe/rollout/cases.json").read_text())) == 5 * promotion["probe"]["gain"]
+        )
+        assert json.loads((run / "record/node.json").read_text())["confirmed"]
+        assert len(json.loads((second / "analyze/evidence.json").read_text())["memory"]) == 1
+        assert not json.loads((second / "record/node.json").read_text())["confirmed"]
+        assert not json.loads((second / "gate.json").read_text())["valid_parent"]
+        third = workspace / "runs/gen-3"
+        assert json.loads((third / "mutate/inheritance.json").read_text()) == {"donor": "2", "applied": True}
+        assert json.loads((third / "gate/darwinx.json").read_text())["metric"]["missing_union"] == []
+        assert json.loads((third / "record/node.json").read_text())["confirmed"]
+    if recipe.startswith("modular_rsi"):
+        assert analysis["groups"] == {"contrast": 50}
+        assert json.loads((second / "analyze/summary.json").read_text())["groups"] == {"efficiency": 50}
+        for directory in (run, second):
+            outcomes = json.loads((directory / "record/modules.json").read_text())
+            assert len(outcomes) == 5 and all(v["retained"] for v in outcomes.values())
+            assert (directory / "mutate/run-in/response.json").is_file()
+            assert len(json.loads((directory / "validate/rollout/cases.json").read_text())) == 150
+    if is_rrsi:
+        sibling = workspace / "runs/gen-1-1"
+        for rel in ("rollout/cases.json", "analyze/digests.json", "analyze/analysis_report.json"):
+            assert (run / rel).read_bytes() == (sibling / rel).read_bytes()
+        assert not (sibling / "analyze/judge").exists()
+        traces = list((run / "analyze/judge").glob("digester-*/task/inputs/trace.txt"))
+        assert len(traces) == 36
+        assert all("Fixture feedback: verify the requested output." in trace.read_text() for trace in traces)
+        # Both tags are created before either Gate is evaluated.
+        candidates = [row for row in rows if row.get("genid") in {"1-0", "1-1"}]
+        assert [row["genid"] for row in candidates[:2]] == ["1-0", "1-1"]
+        assert not any(row.get("score") is not None for row in candidates[:2])
+        for directory in (run, sibling):
+            gate = json.loads((directory / "gate/rrsi_decision.json").read_text())
+            assert gate["incumbent_C"] == gate["candidate_C"] == 1000
+            assert gate["beta1"] == 9.5
+            assert gate["calibration"]["method"] == "within_task_trial_bootstrap"
+            assert gate["calibration"]["delta"] == 0
+            assert json.loads((directory / "mutate/directives.json").read_text())["fan_out"] == 2
+            assert len(json.loads((directory / "validate/train-comparison.json").read_text())["paired"]) == 50
+            prompt = (directory / "mutate/prompt.md").read_text()
+            assert "Agent finishes without running a bounded deliverable check." in prompt
+            assert "gate_tasks_improved" not in prompt
+        predictions = [
+            json.loads(line) for line in (workspace / "runs/rrsi/attribution.jsonl").read_text().splitlines()
+        ]
+        assert len(predictions) == 2
+        assert all(entry["hit_rate"] == 1 for entry in predictions)
     if recipe in {"aevolve", "aevolve_miniswe"}:
         assert analysis["cases"] > 0
         scope_check = json.loads((run / "mutate/scope-check.json").read_text())
@@ -128,7 +210,7 @@ def test_old_recipe_completes_generation_without_models(
         assert comparison["child_total"] > comparison["parent_total"]
         assert comparison["child_infra_cases"] == []
     assert load_config(workspace / "evolve.yaml") == original_config
-    assert (workspace / "runs/gen-1/mutate/patch.diff").read_text()
+    assert (run / "mutate/patch.diff").read_text()
     assert (tmp_path / "harbor.jsonl").read_text()
     verification = subprocess.run(
         [*command, "verify", str(workspace)], env=env, capture_output=True, text=True, timeout=60

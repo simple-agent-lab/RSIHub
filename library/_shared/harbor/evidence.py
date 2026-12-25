@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from evolve.integrations.harbor._time_budget import execution_time_budget
+from library._shared.trajectory import mismatched_trajectory_case, trajectory_matches_task
 
 _INFRA_EXCEPTION_MARKERS = (
     "infrastructure",
@@ -25,6 +26,11 @@ _INFRA_EXCEPTION_MARKERS = (
     "network",
 )
 _WRAPPER_MARKERS = ("<environment_context>", "<recommended_plugins>", "<permissions instructions>")
+_AGENT_PROMPT_PREFIXES = ("Please solve this issue: ",)
+_AGENT_PROMPT_BOILERPLATE_MARKERS = (
+    "\n\n\nYou can execute bash commands and edit files to implement the necessary changes.\n\n## Recommended Workflow",
+    "\n\nYou can execute bash commands and edit files to implement the necessary changes.\n\n## Recommended Workflow",
+)
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth(?:orization)?|secret|password))\b"
     r"([\"']?)(\s*[:=]\s*)([^\s,;}]+)"
@@ -51,6 +57,21 @@ def _redact(text: str, environment: Mapping[str, str] | None = None) -> str:
         text = text.replace(value, "[REDACTED]")
     text = _BEARER.sub("Bearer [REDACTED]", text)
     return _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}{match.group(2)}{match.group(3)}[REDACTED]", text)
+
+
+def _strip_agent_prompt_boilerplate(text: str) -> str:
+    """Strip known harness instance-template boilerplate so fallback prompts retain pure task specs."""
+    cleaned = text.strip()
+    for prefix in _AGENT_PROMPT_PREFIXES:
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+            break
+    for marker in _AGENT_PROMPT_BOILERPLATE_MARKERS:
+        idx = cleaned.find(marker)
+        if idx > 0:
+            cleaned = cleaned[:idx]
+            break
+    return cleaned.strip()
 
 
 def _clip(value: object, limit: int, *, tail: bool = False) -> str:
@@ -170,6 +191,7 @@ def _duration_seconds(value: object) -> float | None:
 def _codex_session_details(trial_dir: Path, field_limit: int) -> dict[str, Any]:
     """Extract an ordered trace from Harbor's Codex session JSONL fallback."""
     instructions: list[str] = []
+    full_instructions: list[str] = []
     messages: list[str] = []
     tool_calls: list[dict[str, str]] = []
     observations: list[str] = []
@@ -201,6 +223,7 @@ def _codex_session_details(trial_dir: Path, field_limit: int) -> dict[str, Any]:
                 if isinstance(message, str) and message.strip() and not wrapper:
                     clipped = _clip(message, field_limit)
                     instructions.append(clipped)
+                    full_instructions.append(_strip_agent_prompt_boilerplate(_redact(message.strip())))
                     events.append(
                         {
                             "index": line_index,
@@ -262,6 +285,7 @@ def _codex_session_details(trial_dir: Path, field_limit: int) -> dict[str, Any]:
                 trajectory_events.append({**events[-1], "observation": trajectory_output})
     return {
         "instruction": instructions[-1] if instructions else "",
+        "full_instruction": full_instructions[-1] if full_instructions else "",
         "agent_messages": messages[-4:],
         "tool_calls": tool_calls[-8:],
         "observations": observations[-8:],
@@ -271,13 +295,20 @@ def _codex_session_details(trial_dir: Path, field_limit: int) -> dict[str, Any]:
     }
 
 
-def _trajectory_details(trial_dir: Path, field_limit: int) -> dict[str, Any]:
-    trajectory = _read_json(trial_dir / "agent" / "trajectory.json")
+def _trajectory_details(
+    trial_dir: Path,
+    field_limit: int,
+    *,
+    trajectory: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if trajectory is None:
+        trajectory = _read_json(trial_dir / "agent" / "trajectory.json")
     steps = trajectory.get("steps")
     if not isinstance(steps, list):
         steps = []
 
     instructions: list[str] = []
+    full_instructions: list[str] = []
     messages: list[str] = []
     tool_calls: list[dict[str, str]] = []
     observations: list[str] = []
@@ -291,6 +322,8 @@ def _trajectory_details(trial_dir: Path, field_limit: int) -> dict[str, Any]:
         wrapper_message = isinstance(message, str) and any(marker in message for marker in _WRAPPER_MARKERS)
         if source == "user" and isinstance(message, str) and not wrapper_message:
             instructions.append(_clip(message, field_limit))
+            if message.strip():
+                full_instructions.append(_strip_agent_prompt_boilerplate(_redact(message.strip())))
         if source == "agent" and isinstance(message, str) and message.strip():
             messages.append(_clip(message, field_limit))
         step_calls: list[dict[str, str]] = []
@@ -345,6 +378,7 @@ def _trajectory_details(trial_dir: Path, field_limit: int) -> dict[str, Any]:
         raw_agent_output = "\n".join(_read_text(path, field_limit, tail=True) for path in candidates[:2])
     return {
         "instruction": instructions[-1] if instructions else "",
+        "full_instruction": full_instructions[-1] if full_instructions else "",
         "agent_messages": messages[-4:],
         "tool_calls": tool_calls[-8:],
         "observations": observations[-8:],
@@ -471,6 +505,31 @@ def _task_instruction(tasks_dir: Path | None, task_name: str, field_limit: int) 
     return ""
 
 
+def _full_task_instruction(
+    tasks_dir: Path | None,
+    task_name: str,
+    native: Mapping[str, Any] | None = None,
+) -> str:
+    """Read the complete, untruncated benchmark task specification (redacted for secrets)."""
+    candidates: list[Path] = []
+    if tasks_dir is not None:
+        leaf = task_name.rsplit("/", 1)[-1]
+        candidates.extend([tasks_dir / task_name / "instruction.md", tasks_dir / leaf / "instruction.md"])
+    if isinstance(native, Mapping):
+        cfg = native.get("config")
+        task_cfg = cfg.get("task") if isinstance(cfg, Mapping) else None
+        cfg_path = task_cfg.get("path") if isinstance(task_cfg, Mapping) else None
+        if isinstance(cfg_path, str) and cfg_path.strip():
+            candidates.append(Path(cfg_path) / "instruction.md")
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return _redact(candidate.read_text(errors="replace").strip())
+        except OSError:
+            continue
+    return ""
+
+
 def _artifact_evidence(
     trial_dir: Path,
     *,
@@ -546,6 +605,12 @@ def collect_cases(
         if not payload.get("trial_name") or not payload.get("task_name"):
             continue
         trial_dir = result_path.parent
+        task_name_str = str(payload["task_name"])
+        body = _read_json(trial_dir / "agent" / "trajectory.json")
+        sibling = _read_json(trial_dir / "agent" / "mini-swe-agent.trajectory.json")
+        if any(not trajectory_matches_task(task_name_str, t.get("task_name")) for t in (body, sibling)):
+            cases.append(mismatched_trajectory_case(task_name_str, str(payload["trial_name"])))
+            continue
         exception = payload.get("exception_info")
         exception = exception if isinstance(exception, dict) else {}
         exception_type = str(exception.get("exception_type") or "")
@@ -556,8 +621,12 @@ def collect_cases(
         verifier_result = verifier_result if isinstance(verifier_result, dict) else {}
         verifier_rewards = verifier_result.get("rewards")
         verifier_rewards = verifier_rewards if isinstance(verifier_rewards, dict) else {}
-        details = _trajectory_details(trial_dir, field_limit)
-        instruction = details["instruction"] or _task_instruction(tasks_dir, str(payload.get("task_name")), field_limit)
+        native = _read_json(trial_dir / "result.json") if result_path.name == "evolve-replay.json" else payload
+        details = _trajectory_details(trial_dir, field_limit, trajectory=body)
+        instruction = details["instruction"] or _task_instruction(tasks_dir, task_name_str, field_limit)
+        full_instruction = (
+            _full_task_instruction(tasks_dir, task_name_str, native) or details["full_instruction"] or instruction
+        )
         trajectory = _trajectory_reference(
             trial_dir,
             trial_name=str(payload.get("trial_name")),
@@ -570,7 +639,6 @@ def collect_cases(
             reward=reward,
             trajectory=trajectory,
         )
-        native = _read_json(trial_dir / "result.json") if result_path.name == "evolve-replay.json" else payload
         task_file = tasks_dir / str(payload["task_name"]).rsplit("/", 1)[-1] / "task.toml" if tasks_dir else None
         evidence["execution"]["time_budget"] = execution_time_budget(
             native.get("config") or {}, task_file, _duration_seconds(native.get("agent_execution")), exception_type
@@ -578,10 +646,11 @@ def collect_cases(
         cases.append(
             {
                 "trial_name": str(payload.get("trial_name")),
-                "task_name": str(payload.get("task_name")),
+                "task_name": task_name_str,
                 "reward": reward,
                 "outcome": _outcome(reward, exception_type, pass_threshold),
                 "instruction": instruction,
+                "full_instruction": full_instruction,
                 **evidence,
                 "agent_messages": details["agent_messages"],
                 "tool_calls": details["tool_calls"],
@@ -679,6 +748,7 @@ def _with_missing_result_placeholders(cases: list[dict[str, Any]], selected_task
                 "task_name": task_name,
                 "reward": None,
                 "outcome": "incomplete",
+                "full_instruction": "",
                 "exception": {
                     "type": "MissingRolloutResult",
                     "message": "Harbor produced no result.json for the selected task",
@@ -702,6 +772,7 @@ def _batch_failure_case(harbor_log: Path, returncode: int, field_limit: int) -> 
         "reward": None,
         "outcome": "infra_error" if returncode else "incomplete",
         "instruction": "",
+        "full_instruction": "",
         "agent_messages": [],
         "tool_calls": [],
         "observations": [],

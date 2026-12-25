@@ -924,3 +924,64 @@ def test_trial_limits_do_not_turn_missing_or_partial_rewards_into_failures(tmp_p
     reason = harbor_execution._trial_stop_reason(jobs, {"failures": 1})
     assert reason["counts"] == {"errors": 0, "failures": 1}
     assert reason["reached"] == ["failures"]
+
+
+def test_harbor_rollout_preserves_complete_full_instruction_for_evaluators(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+    trial = _write_trial(jobs, name="long-spec-task", reward=0)
+
+    # 1. Pure task instruction > 2,000 chars with critical tail deliverable constraints
+    raw_spec = (
+        "Build the batching scheduler.\n\n"
+        + ("Requirement detail block with schema constraints.\n" * 90)
+        + "FINAL_TAIL_CONSTRAINT: output JSON must satisfy p99_latency_ms <= 12.5."
+    )
+    assert len(raw_spec) > 4500
+
+    raw_task_dir = tmp_path / "raw-assets" / "long-spec-task"
+    raw_task_dir.mkdir(parents=True)
+    (raw_task_dir / "instruction.md").write_text(raw_spec + "\n", encoding="utf-8")
+
+    # Simulate MiniSWE wrapping instruction.md with harness workflow boilerplate in trajectory.json
+    wrapped_prompt = (
+        f"Please solve this issue: {raw_spec}\n\n\n"
+        "You can execute bash commands and edit files to implement the necessary changes.\n\n"
+        "## Recommended Workflow\n1. Inspect\n2. Test\n"
+    )
+    traj_path = trial / "agent" / "trajectory.json"
+    traj = json.loads(traj_path.read_text(encoding="utf-8"))
+    traj["steps"][1]["message"] = wrapped_prompt
+    traj_path.write_text(json.dumps(traj), encoding="utf-8")
+
+    # Point result.json config.task.path to raw_task_dir (works even when tasks_dir is omitted!)
+    res_path = trial / "result.json"
+    res = json.loads(res_path.read_text(encoding="utf-8"))
+    res["config"] = {"task": {"path": str(raw_task_dir)}}
+    res_path.write_text(json.dumps(res), encoding="utf-8")
+
+    [case] = harbor_evidence.collect_cases(jobs, field_limit=2000)
+    assert "...[truncated " in case["instruction"]
+    assert "FINAL_TAIL_CONSTRAINT" not in case["instruction"]
+    assert case["full_instruction"] == raw_spec
+    assert "FINAL_TAIL_CONSTRAINT: output JSON must satisfy p99_latency_ms <= 12.5." in case["full_instruction"]
+    assert "## Recommended Workflow" not in case["full_instruction"]
+
+    # 2. Fallback to unclipped trajectory user prompt (with secret redaction) when instruction.md is absent
+    jobs_fallback = tmp_path / "jobs-fallback"
+    trial_fb = _write_trial(jobs_fallback, name="fallback-long-task", reward=1)
+    fb_prompt = (
+        "Solve task without instruction.md file. OPENAI_API_KEY=sk-secret-value-12345\n"
+        + ("Detailed constraint line.\n" * 120)
+        + "TAIL_VERIFICATION_RULE: verify checksum."
+    )
+    traj_fb_path = trial_fb / "agent" / "trajectory.json"
+    traj_fb = json.loads(traj_fb_path.read_text(encoding="utf-8"))
+    traj_fb["steps"][1]["message"] = fb_prompt
+    traj_fb_path.write_text(json.dumps(traj_fb), encoding="utf-8")
+
+    [fb_case] = harbor_evidence.collect_cases(jobs_fallback, field_limit=2000)
+    assert "...[truncated " in fb_case["instruction"]
+    assert "...[truncated " not in fb_case["full_instruction"]
+    assert "TAIL_VERIFICATION_RULE: verify checksum." in fb_case["full_instruction"]
+    assert "sk-secret-value-12345" not in fb_case["full_instruction"]
+    assert "[REDACTED]" in fb_case["full_instruction"]

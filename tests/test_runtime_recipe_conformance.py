@@ -10,7 +10,23 @@ from evolve.preflight import PreflightStatus, run_preflight
 
 @pytest.mark.parametrize(
     "recipe",
-    ["aevolve", "aevolve_miniswe", "ahe", "gepa", "gepa_miniswe", "hyperagents", "hyperagents_codex"],
+    [
+        "aevolve",
+        "aevolve_miniswe",
+        "ahe",
+        "gepa",
+        "gepa_miniswe",
+        "hyperagents",
+        "hyperagents_codex",
+        "meta_harness",
+        "meta_harness_codex",
+        "darwinx",
+        "darwinx_codex",
+        "modular_rsi",
+        "modular_rsi_codex",
+        "rrsi",
+        "rrsi_codex",
+    ],
 )
 def test_partner_recipe_runtime_conformance(
     tmp_path: Path,
@@ -45,7 +61,17 @@ def test_partner_recipe_runtime_conformance(
 
 
 def test_builtin_recipes_declare_runtime_only_for_candidate_preparation() -> None:
-    expected = {"aevolve_miniswe", "ahe", "gepa_miniswe", "hill_climb", "hyperagents"}
+    expected = {
+        "aevolve_miniswe",
+        "ahe",
+        "gepa_miniswe",
+        "hill_climb",
+        "hyperagents",
+        "meta_harness",
+        "darwinx",
+        "modular_rsi",
+        "rrsi",
+    }
     configured = set()
     for recipe in recipe_root().iterdir():
         path = recipe / "evolve.yaml"

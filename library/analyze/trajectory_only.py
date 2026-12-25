@@ -18,7 +18,7 @@ from evolve.frozen import sdk
 from evolve.frozen.config import Config, boolean, integer, number, string
 from evolve.frozen.config import object as object_field
 from evolve.frozen.interfaces import AnalyzeOperator, AnalyzeResult, OperatorContext
-from evolve.integrations.harbor._agent_roles import uses_miniswe_submission
+from evolve.integrations.harbor._agent_roles import uses_miniswe_meta_submission
 from evolve.trace_analysis import (
     _load_cases,
     _positive_int,
@@ -84,6 +84,7 @@ _RUNNER_KEYS = (
     "agent_kwargs",
     "agent_env",
     "agent_pythonpath",
+    "use_evolved_agent",
 )
 
 _JUDGE_CREDENTIAL_ENV = (
@@ -139,7 +140,7 @@ def _runner_prompt(record: Case, config: dict[str, Any]) -> str:
             trajectory=record.get("compressed_trajectory") or "",
         )
     )
-    if not uses_miniswe_submission(config.get("agent")):
+    if not uses_miniswe_meta_submission(config):
         return prompt
     return (
         prompt + "\n\nUse Bash only to write the JSON object to "

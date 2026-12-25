@@ -15,6 +15,14 @@ SUPPORTED = {
     "hyperagents",
     "hyperagents_codex",
     "hyperagents_dsh",
+    "meta_harness",
+    "meta_harness_codex",
+    "darwinx",
+    "darwinx_codex",
+    "modular_rsi",
+    "modular_rsi_codex",
+    "rrsi",
+    "rrsi_codex",
 }
 
 

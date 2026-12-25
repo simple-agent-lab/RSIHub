@@ -121,6 +121,12 @@ def experiment_int(workspace: Path, key: str, default: int) -> int:
         return default
 
 
+def generation_fan_out(workspace: Path, genid: str, default: int = 1) -> int:
+    """Use the driver's effective count, including CLI overrides and resumed runs."""
+    path = workspace / "runs" / f"gen-{genid.split('-', 1)[0]}" / "fan-out"
+    return int(path.read_text()) if path.is_file() else default
+
+
 def experiment_values(workspace: Path) -> dict[str, str]:
     values = _read_section(workspace, "experiment")
     return {key: str(value) for key, value in values.items() if not isinstance(value, (dict, list))}

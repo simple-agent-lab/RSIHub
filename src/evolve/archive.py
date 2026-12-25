@@ -433,7 +433,7 @@ def _merge_event_fields(row: dict[str, Any], current: dict[str, Any], event: dic
         protected = key in STAMPED_FIELDS and key in row and not replace_stamped
         if terminal_override and key in {"status", "score", "cost"}:
             protected = False
-        if key not in RESERVED_AUXILIARY_FIELDS and not protected:
+        if (key not in RESERVED_AUXILIARY_FIELDS and not protected) or (key == RECORD_ATTEMPT_FIELD and value is True):
             row[key] = value
 
 

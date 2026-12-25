@@ -40,6 +40,7 @@ def run_readonly_agent(
     job_name: str,
     timeout_s: float,
     input_files: dict[str, str] | None = None,
+    response_file: str | None = None,
 ) -> AgentRunResult:
     return harbor.run_readonly_agent(
         checkout,
@@ -49,4 +50,5 @@ def run_readonly_agent(
         job_name=job_name,
         timeout_s=timeout_s,
         input_files=input_files,
+        response_file=response_file,
     )

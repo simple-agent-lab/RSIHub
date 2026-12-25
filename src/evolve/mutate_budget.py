@@ -33,7 +33,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .integrations.harbor._agent_roles import INSTALLED_MINISWE_AGENT, is_installed_miniswe_agent
+from .integrations.harbor._agent_roles import (
+    INSTALLED_MINISWE_AGENT,
+    effective_harbor_agent,
+    is_installed_miniswe_agent,
+)
 
 HARBOR_FILE_TASK_AGENT = INSTALLED_MINISWE_AGENT
 
@@ -63,7 +67,10 @@ def harbor_agent_supports_per_attempt_timeout(agent: object) -> bool:
 def uses_harbor_per_attempt_timeout(config: Mapping[str, object]) -> bool:
     """Whether a mutation config receives Harbor's per-attempt timeout."""
 
-    return config.get("runner") == "harbor" and harbor_agent_supports_per_attempt_timeout(config.get("agent"))
+    return config.get("runner") == "harbor" and (
+        config.get("use_evolved_agent") is True
+        or harbor_agent_supports_per_attempt_timeout(effective_harbor_agent(config, default=""))
+    )
 
 
 @dataclass(frozen=True)

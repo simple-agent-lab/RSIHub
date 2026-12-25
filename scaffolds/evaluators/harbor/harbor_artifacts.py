@@ -19,6 +19,8 @@ SAFE_ARTIFACTS = (
     "verifier/judge.json",
     "verifier/poster.svg",
     "verifier/poster.png",
+    "agent/evolve-runtime.json",
+    "evolve-runtime.json",
     "evolve-replay.json",
 )
 _CANDIDATE_MARKER = "EVOLVE_CANDIDATE_INVALID:"
@@ -320,12 +322,20 @@ def _build_task_vector(trials: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _build_artifact_index(jobs_dir: Path, trials: list[dict[str, Any]]) -> dict[str, Any]:
+    by_task: dict[str, list[dict[str, Any]]] = {}
+    for entry in trials:
+        by_task.setdefault(str(entry["task_name"]), []).append(entry)
+    ordinal_by_pair: dict[tuple[str, str], int] = {}
+    for tname, t_entries in by_task.items():
+        for idx, ent in enumerate(sorted(t_entries, key=lambda tr: str(tr["trial_name"]))):
+            ordinal_by_pair[(tname, str(ent["trial_name"]))] = idx
     return {
         "jobs_dir": str(jobs_dir.resolve()),
         "trials": [
             {
                 "task_name": entry["task_name"],
                 "trial_name": entry["trial_name"],
+                "trial": ordinal_by_pair[(str(entry["task_name"]), str(entry["trial_name"]))],
                 "cost_usd": entry["cost_usd"],
                 "files": entry["artifacts"],
             }

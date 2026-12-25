@@ -296,8 +296,7 @@ class HarborRollout(RolloutOperator):
             returncode = _run_harbor(initial_command, checkout, attempt_log, harbor_env, **run_options)
             if attempt > 0 and attempt_log.is_file():
                 (rollout_dir / "harbor.log").write_text(
-                    attempt_log.read_text(encoding="utf-8", errors="replace"),
-                    encoding="utf-8",
+                    attempt_log.read_text(encoding="utf-8", errors="replace"), encoding="utf-8"
                 )
             cases = _with_missing_result_placeholders(
                 collect_cases(
@@ -353,7 +352,7 @@ class HarborRollout(RolloutOperator):
 
         rewards = [case["reward"] for case in cases if isinstance(case.get("reward"), (int, float))]
         counts = {name: sum(case["outcome"] == name for case in cases) for name in _OUTCOME_ORDER}
-        summary: dict[str, Any] = {
+        summary = {
             "variant": "harbor",
             "split": "dedicated" if dedicated_tasks else "train",
             "harbor_returncode": returncode,

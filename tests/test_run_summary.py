@@ -90,3 +90,11 @@ def test_run_summary_allows_generations_after_target_was_reached_to_be_absent(
 
     assert summary["status"] == "passed"
     assert summary["target_reached_at"] == 0
+
+
+def test_run_summary_uses_effective_fan_out_per_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_common(monkeypatch, [_complete("0"), _complete("1-0"), _complete("1-1"), _complete("2")], _config())
+    receipt = tmp_path / "runs/gen-1/fan-out"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("2")
+    assert run_summary.build_run_summary(tmp_path, through=2)["status"] == "passed"

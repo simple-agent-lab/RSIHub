@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 INSTALLED_MINISWE_AGENT = "evolve.integrations.harbor.miniswe_task_file:InstalledMiniSweAgent"
 LEGACY_INSTALLED_MINISWE_AGENT = "evolve.integrations.harbor.miniswe_task_file:FileTaskMiniSweAgent"
 CANDIDATE_MINISWE_AGENT = "evolve.integrations.harbor.miniswe_candidate:CandidateMiniSweAgent"
@@ -22,3 +24,17 @@ def is_candidate_miniswe_agent(value: object) -> bool:
 
 def uses_miniswe_submission(value: object) -> bool:
     return str(value or "") in _MINISWE_SUBMISSION_AGENTS
+
+
+def effective_harbor_agent(config: Mapping[str, object], *, default: str = "codex") -> str:
+    if config.get("use_evolved_agent") is True:
+        return CANDIDATE_MINISWE_AGENT
+    return str(config.get("agent") or default)
+
+
+def is_miniswe_meta_agent(value: object) -> bool:
+    return uses_miniswe_submission(value) or is_candidate_miniswe_agent(value)
+
+
+def uses_miniswe_meta_submission(config: Mapping[str, object]) -> bool:
+    return is_miniswe_meta_agent(effective_harbor_agent(config, default=""))
