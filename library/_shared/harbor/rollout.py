@@ -279,7 +279,10 @@ class HarborRollout(RolloutOperator):
                 budget_tasks = len(split_task_names)
 
             default_concurrent = _positive_int(eval_env.get("EVOLVE_HARBOR_N_CONCURRENT"), budget_tasks)
-            n_concurrent = min(budget_tasks, _positive_int(ctx.config.get("n_concurrent"), default_concurrent))
+            # Harbor schedules individual attempts. A single task can have multiple independent trials.
+            n_concurrent = min(
+                budget_tasks * n_attempts, _positive_int(ctx.config.get("n_concurrent"), default_concurrent)
+            )
             jobs_dir = jobs_root / (f"gen-{ctx.genid}" if attempt == 0 else f"gen-{ctx.genid}-resample-{attempt}")
             _reset_directory(jobs_dir)
 

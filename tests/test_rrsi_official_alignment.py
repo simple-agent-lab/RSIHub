@@ -337,6 +337,9 @@ def test_calibration_and_replay_token_extraction(tmp_path: Path) -> None:
     )
     assert source == "harbor_replay_tokens"
     assert cost == pytest.approx(15000.0)
+    # Missing output tokens for one successful trial must not lower the mean or remove that trial.
+    (jobs_dir / "t2__b/evolve-replay.json").write_text(json.dumps({"agent_result": {"n_input_tokens": 10}}))
+    assert extract_eval_cost(tmp_path, {"genid": "1"})[0] is None
 
 
 # ---------------------------------------------------------------------------
@@ -866,3 +869,51 @@ def test_noise_band_preserves_trial_order_and_separates_task_difficulty() -> Non
     assert calibrate_delta([fixed])["delta"] == 0
     single = {"task_vector": {"tasks": {"a": 1, "b": 0}}}
     assert calibrate_delta([single])["method"] == "insufficient_repeats_fallback"
+
+
+@pytest.mark.parametrize("invalid", ["nonsense", "{}", '{"lens": "success"}'])
+def test_analysis_fallback_is_truthfully_reported(tmp_path, monkeypatch, invalid):
+    from types import SimpleNamespace
+
+    from library.analyze import rrsi
+
+    run = tmp_path / "runs/gen-1"
+    (run / "rollout").mkdir(parents=True)
+    (run / "rollout/cases.json").write_text('[{"task_name":"a","reward":1}]')
+    monkeypatch.setattr(rrsi, "run_readonly_agent", lambda *a, **kw: SimpleNamespace(output=invalid))
+    config = {"llm_mode": "on", "fallback_deterministic": True}
+    ctx = OperatorContext(tmp_path, tmp_path, run, "1", "0", None, 1, config, random.Random(0))
+    result = rrsi.RrsiAnalyze().analyze(tmp_path, ctx)
+    assert result.summary["used_llm"] is False
+    assert result.summary["analyst_source"] == "fallback"
+    assert result.summary["fallback_digests"] == 1
+    config["fallback_deterministic"] = False
+    with pytest.raises(ValueError, match="Invalid success digest"):
+        rrsi.RrsiAnalyze().analyze(tmp_path, ctx)
+
+
+@pytest.mark.parametrize("failure", ["missing", "duplicate", "exception"])
+def test_rrsi_smoke_success_cannot_hide_a_broken_remaining_batch(tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+
+    from library.validate import rrsi
+
+    (tmp_path / "evolve.yaml").write_text("operators:\n  rollout:\n    config: {}\n")
+    run = tmp_path / "runs/gen-1"
+    tasks = ["a", "b", "c"]
+    rrsi.write_json_atomic(run / "rollout/cases.json", [{"task_name": n, "reward": 0} for n in tasks])
+
+    def rollout(self, checkout, ctx):
+        rows = [{"task_name": t, "reward": 1, "trial_name": t} for t in ctx.config["task_names"]]
+        if ctx.run_dir.name == "remaining":
+            rows = {
+                "missing": [],
+                "duplicate": rows * 2,
+                "exception": [{**rows[0], "exception": {"type": "RuntimeError"}}],
+            }[failure]
+        rrsi.write_json_atomic(ctx.run_dir / "rollout/cases.json", rows)
+        return SimpleNamespace(summary={})
+
+    monkeypatch.setattr(rrsi.HarborRollout, "rollout", rollout)
+    ctx = OperatorContext(tmp_path, tmp_path, run, "1", "0", None, 1, {}, random.Random(0))
+    assert rrsi._compare_train(tmp_path, ctx, tasks)["accept"] is False

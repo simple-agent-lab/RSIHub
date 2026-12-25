@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from library._methods_shared.harness_search.trials import read
+from library._methods_shared.harness_search.trials import execution_failed, read
 
 MODULES = {
     "agent_loop": "Plan, act, recover and coordinate the reasoning loop.",
@@ -24,7 +24,7 @@ def trajectory_memory(ctx):
     for run in prior:
         for stage in ("rollout", "validate/rollout"):
             for case in read(run / stage / "cases.json", []):
-                if case.get("reward") == 1 and case.get("outcome") == "passed":
+                if case.get("reward") == 1 and case.get("outcome") == "passed" and not execution_failed([case]):
                     memory[case["task_name"]] = {"source": f"{run.name}/{stage}", "trial": case}
     return memory
 

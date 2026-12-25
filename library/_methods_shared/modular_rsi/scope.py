@@ -4,6 +4,7 @@ import ast
 import copy
 import json
 from pathlib import Path
+from textwrap import indent
 
 import yaml
 
@@ -110,6 +111,27 @@ def extract(base, branch, module, changed):
     return result
 
 
+def _replace_system_template(source, config):
+    """Preserve unrelated YAML exactly so a reviewer sees only the module policy."""
+    tree = yaml.compose(source, Loader=yaml.SafeLoader)
+    agent = next(value for key, value in tree.value if key.value == "agent")
+    key, node = next(pair for pair in agent.value if pair[0].value == "system_template")
+    start, end = node.start_mark.index, node.end_mark.index
+    template = config["agent"]["system_template"]
+    if agent.flow_style or node.style not in ("|", ">"):
+        replacement = json.dumps(template, ensure_ascii=False)
+    else:
+        scalar = yaml.safe_dump(template, default_style="|", allow_unicode=True)
+        first, _, rest = scalar.partition("\n")
+        replacement = first + "\n" + indent(rest, " " * key.start_mark.column)
+        if not source[start:end].endswith("\n"):
+            replacement = replacement.removesuffix("\n")
+    updated = source[:start] + replacement + source[end:]
+    if yaml.safe_load(updated) != config:
+        raise ValueError("Module rendering changed unrelated configuration")
+    return updated
+
+
 def render(root):
     """Expose the same task-conditioned library to the acting model during Train and evaluation."""
     blocks = []
@@ -128,7 +150,8 @@ def render(root):
         original = path.read_text()
     else:
         path = root / MINI
-        config = yaml.safe_load(path.read_text())
+        source = path.read_text()
+        config = yaml.safe_load(source)
         original = config["agent"]["system_template"]
     if original.startswith(START + "\n"):
         _, sep, original = original.partition(END + "\n")
@@ -138,7 +161,7 @@ def render(root):
         path.write_text(block + original)
     else:
         config["agent"]["system_template"] = block + original
-        path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True))
+        path.write_text(_replace_system_template(source, config))
 
 
 def compose(root, updates):
@@ -178,11 +201,14 @@ def refine(updates, decision):
     """Retire an update or merge redundant policy functions without adding new slots."""
     by_name = {u["module"]: copy.deepcopy(u) for u in updates}
     retire = decision.get("retire", [])
-    if not isinstance(retire, list) or not set(retire) <= by_name.keys():
+    if not isinstance(retire, list) or not all(isinstance(m, str) and m in by_name for m in retire):
         raise ValueError("Unknown retirement")
     for name in set(retire):
         del by_name[name]
-    for name, replacement in decision.get("refine", {}).items():
+    revisions = decision.get("refine", {})
+    if not isinstance(revisions, dict):
+        raise ValueError("Expected a map of revised policies")
+    for name, replacement in revisions.items():
         if name not in by_name or "policy" not in by_name[name]:
             raise ValueError("Unknown policy")
         original = {f["name"] for f in by_name[name]["policy"]["functions"]}

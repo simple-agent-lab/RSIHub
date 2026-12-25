@@ -1,5 +1,6 @@
 """DarwinX population, selection pressure and evidence routing."""
 
+import json
 from collections import Counter
 from math import fsum
 from statistics import mean
@@ -9,6 +10,14 @@ from library._methods_shared.harness_search.trials import read
 
 def solved(rates):
     return {task for task, rate in rates.items() if rate == 1}
+
+
+def protected_baseline(before, plan):
+    """A noisy rerun cannot erase an archived reliable solve or earn credit for recovering it."""
+    reliable = set(plan.get("parent_solves", []))
+    if not reliable <= before.keys():
+        raise ValueError("Archived parent solves do not match the Train split")
+    return {task: 1 if task in reliable else score for task, score in before.items()}
 
 
 def compare(before, after, budget, donor=None):
@@ -71,6 +80,7 @@ def choose(nodes, eligible, rng, broaden_probability, merge):
             _, parent, donor = max(pairs, key=lambda p: p[0])
     return {
         "parent": parent["genid"],
+        "parent_solves": sorted(solved(parent["rates"])),
         "lineage_gain": parent["lineage_gain"],
         "strategy": "merge" if donor else "broaden" if broaden else "exploit",
         "donor": donor["genid"] if donor else None,
@@ -78,15 +88,30 @@ def choose(nodes, eligible, rng, broaden_probability, merge):
     }
 
 
+def _tool_failed(observation):
+    if isinstance(observation, str):
+        try:
+            observation = json.loads(observation)
+        except json.JSONDecodeError:
+            return False
+    if not isinstance(observation, dict):
+        return False
+    return bool(observation.get("error")) or any(
+        observation.get(key) not in (None, 0, "0") for key in ("returncode", "exit_code")
+    )
+
+
 def theme(case):
     error = (case.get("exception") or {}).get("type")
     if error:
         return error
-    if any(
-        c.get("error") or c.get("exit_code") not in (None, 0)
-        for c in case.get("observations", [])
-        if isinstance(c, dict)
-    ):
+    observations = (
+        obs
+        for step in case.get("trajectory_events", [])
+        if isinstance(step, dict)
+        for obs in step.get("observations", [])
+    )
+    if any(map(_tool_failed, case.get("observations", []))) or any(map(_tool_failed, observations)):
         return "tool-error"
     return "wrong-output" if case.get("tool_calls") else "no-tool-evidence"
 

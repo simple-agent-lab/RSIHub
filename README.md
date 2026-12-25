@@ -56,6 +56,7 @@
 
 ## News
 
+- **2026-12:** Our analysis paper, [Beneath the Surface: What We Overlook When We Talk About Agent Evolution](https://arxiv.org/abs/2611.07624), has been accepted to **ICLR 2027**!
 - **2026-10:** Our paper, [RSIHub: A Composable Framework for Agent-Evolution Methods](https://arxiv.org/abs/2610.32253), has been accepted to the **NeurIPS 2026 Meta-Agents Workshop**!
 
 > [!TIP]
@@ -427,7 +428,7 @@ Our [follow-up study](https://arxiv.org/abs/2611.07624) examines the reliability
   url           = {https://arxiv.org/abs/2611.07624},
   eprint        = {2611.07624},
   archivePrefix = {arXiv},
-  note          = {Preprint}
+  note          = {ICLR 2027}
 }
 ```
 

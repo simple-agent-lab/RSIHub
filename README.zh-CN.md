@@ -55,6 +55,7 @@
 
 ## 最新动态
 
+- **2026-12：** 我们的分析论文 [Beneath the Surface: What We Overlook When We Talk About Agent Evolution](https://arxiv.org/abs/2611.07624) 已被 **ICLR 2027** 接收！
 - **2026-10：** 我们的论文 [RSIHub: A Composable Framework for Agent-Evolution Methods](https://arxiv.org/abs/2610.32253) 已被 **NeurIPS 2026 Meta-Agents Workshop** 接收！
 
 > [!TIP]
@@ -360,28 +361,32 @@ RSIHub 是一个用于研究与受控实验的活跃原型。当前重点是可�
 如果你在研究中使用 RSIHub，请引用我们的[论文](https://arxiv.org/abs/2610.32253)：
 
 ```bibtex
-@misc{wang2026rsihub,
-  title         = {{RSIHub}: A Composable Framework for Agent-Evolution Methods},
-  author        = {Zimu Wang and Xiaobo Wang and Siyu Ye and Jiaqi Li and Silin Chen and Yuling Shi and Ruobing Wang and Jingjing Zhang and Chaofan Wang and Kai Wu and Mengnan Qi and Kai Cai and Xiaodong Gu and Zilong Zheng},
+@article{wang2026rsihub,
+  title         = {{RSIHub: A Composable Framework for Agent-Evolution Methods}},
+  author        = {Wang, Zimu and Wang, Xiaobo and Ye, Siyu and Li, Jiaqi and Chen, Silin and Shi, Yuling and Wang, Ruobing and Zhang, Jingjing and Wang, Chaofan and Wu, Kai and Qi, Mengnan and Cai, Kai and Gu, Xiaodong and Zheng, Zilong},
   year          = {2026},
+  journal       = {arXiv preprint arXiv:2610.32253},
+  doi           = {10.48550/arXiv.2610.32253},
+  url           = {https://arxiv.org/abs/2610.32253},
   eprint        = {2610.32253},
   archivePrefix = {arXiv},
-  primaryClass  = {cs.AI},
-  url           = {https://arxiv.org/abs/2610.32253}
+  note          = {NeurIPS 2026 Meta-Agents Workshop}
 }
 ```
 
 我们的[后续研究](https://arxiv.org/abs/2611.07624)分析了智能体演化后的可靠性、部署成本和迁移能力。
 
 ```bibtex
-@misc{wang2026beneathsurfaceoverlooktalk,
-  title         = {Beneath the Surface: What We Overlook When We Talk About Agent Evolution},
-  author        = {Xiaobo Wang and Zimu Wang and Siyu Ye and Jiaqi Li and Min Tang and Jun Bai and Yuling Shi and Ruobing Wang and Jingjing Zhang and Chaofan Wang and Kai Wu and Mengnan Qi and Kai Cai and Xiaodong Gu and Qi Liu and Zilong Zheng},
+@article{wang2026beneathsurfaceoverlooktalk,
+  title         = {{Beneath the Surface: What We Overlook When We Talk About Agent Evolution}},
+  author        = {Wang, Xiaobo and Wang, Zimu and Ye, Siyu and Li, Jiaqi and Tang, Min and Bai, Jun and Shi, Yuling and Wang, Ruobing and Zhang, Jingjing and Wang, Chaofan and Wu, Kai and Qi, Mengnan and Cai, Kai and Gu, Xiaodong and Liu, Qi and Zheng, Zilong},
   year          = {2026},
+  journal       = {arXiv preprint arXiv:2611.07624},
+  doi           = {10.48550/arXiv.2611.07624},
+  url           = {https://arxiv.org/abs/2611.07624},
   eprint        = {2611.07624},
   archivePrefix = {arXiv},
-  primaryClass  = {cs.AI},
-  url           = {https://arxiv.org/abs/2611.07624}
+  note          = {ICLR 2027}
 }
 ```
 

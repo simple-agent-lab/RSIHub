@@ -1,17 +1,21 @@
 """Behavioral invariants of the three harness search profiles, without model calls."""
 
 import random
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from library._methods_shared.darwinx import choose, compare, signals
-from library._methods_shared.harness_search.trials import execution_failed, paired_gate, rates, save, train_cases
-from library._methods_shared.meta_harness import entry, frontier, history
+from library._methods_shared.darwinx import choose, compare, protected_baseline, signals, theme
+from library._methods_shared.harness_search.edit import review_checkout
+from library._methods_shared.harness_search.trials import execution_failed, paired_gate, rates, read, save, train_cases
+from library._methods_shared.meta_harness import entry, frontier, history, publish
 from library._methods_shared.modular_rsi import group_cases, rank, supported, trajectory_memory
 from library._methods_shared.modular_rsi.scope import AGENT, CODEX, MINI, compose, extract, library_path, refine
 from library.gate.darwinx import DarwinXGate
+from library.record.darwinx import DarwinXRecord
 from library.select.meta_harness import MetaHarnessSelect
 
 
@@ -224,3 +228,114 @@ def test_reject_unowned_files_and_method_edits(tmp_path):
     loop = extract(base, branch, "agent_loop", [str(AGENT)])
     compose(base, [tools, loop])
     assert (base / AGENT).read_text() == original.replace("return 1", "return 2").replace("return 0", "return 3")
+
+
+def test_train_exceptions_override_numeric_scores_and_do_not_enter_memory(tmp_path):
+    case = {**trial("a", 1), "exception": {"type": "RuntimeError"}}
+    assert rates([case], ["a"], 1) is None
+    save(tmp_path / "runs/gen-1/rollout/cases.json", [case])
+    assert not trajectory_memory(SimpleNamespace(workspace=tmp_path, genid="2"))
+    anonymous = {**trial("a", 1), "trial_name": None}
+    assert rates([anonymous, anonymous], ["a"], 2) is None
+
+
+def test_tool_error_theme_uses_miniswe_observations():
+    case = {"tool_calls": [{}], "observations": ['{"returncode":0,"output":"exit_code:1"}', "plain text"]}
+    assert theme(case) == "wrong-output"
+    assert theme({**case, "observations": ['{"returncode":2,"output":""}']}) == "tool-error"
+    assert theme({**case, "trajectory_events": [{"observations": [{"exit_code": 1}]}]}) == "tool-error"
+
+
+def test_darwinx_selection_accounts_for_probe_and_noisy_rerun(tmp_path):
+    run = tmp_path / "runs/gen-1"
+    ctx = SimpleNamespace(run_dir=run, workspace=tmp_path, genid="1", parent="0")
+    original = {"a": 1, "b": 0, "c": 0}
+    screen = {"a": 1, "b": 1, "c": 0}
+    probe = {"a": 1, "b": 0.6}
+    save(run / "select/darwinx.json", {"lineage_gain": 1, "donor": None})
+    save(run / "analyze/evidence.json", {"themes": {}, "focus": None, "cluster": {}})
+    save(run / "validate/train.json", {"child": screen})
+    save(
+        run / "validate/promotion.json",
+        {
+            "screen": compare(original, screen, 0),
+            "probe": compare({"a": 1, "b": 0}, probe, 0),
+            "probe_rates": probe,
+            "confirmed": True,
+        },
+    )
+    DarwinXRecord().annotate({"status": "complete", "valid_parent": True, "selection_eligible": True}, ctx)
+    node = read(run / "record/node.json")
+    assert node["rates"] == {**probe, "c": 0}
+    assert node["lineage_gain"] == pytest.approx(1.6)
+    assert not node["lesson"]["worked"]
+    plan = choose([node], {"1"}, random.Random(0), 0, False)
+    noisy = {"a": 0, "b": 0.6, "c": 0}
+    baseline = protected_baseline(noisy, plan)
+    assert not compare(baseline, node["rates"], 0)["eligible"]
+    assert not compare(baseline, {**noisy, "c": 1}, 0)["eligible"]
+
+
+@pytest.mark.parametrize("phase", ["combined", "refined"])
+def test_modular_integration_veto_never_applies_an_unapproved_patch(tmp_path, monkeypatch, phase):
+    from library.mutate import modular_rsi
+
+    def screen(checkout, ctx, root, *args):
+        if root.name == phase:
+            raise ValueError("incompatible changes")
+        return "unapproved", []
+
+    monkeypatch.setattr(modular_rsi, "screen", screen)
+    monkeypatch.setattr(modular_rsi, "review", lambda *a: {"retire": ["tools"]})
+    ctx = SimpleNamespace(config={"review_timeout_s": 5})
+    selected = [policy_update("agent_loop"), policy_update("tools")]
+    assert modular_rsi.integrate(tmp_path, ctx, tmp_path, selected, ["a"], []) == ([], "")
+    assert read(tmp_path / "integration-rejection.json")["reason"] == "incompatible changes"
+
+
+def test_variant_snapshot_and_evolved_reviewer_use_committed_code(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+
+    git("init", "-q")
+    (tmp_path / "target").mkdir()
+    (tmp_path / ".gitattributes").write_text("target/agent export-ignore\n")
+    executable = tmp_path / "target/agent"
+    executable.write_bytes(b"original\n\0")
+    executable.chmod(0o755)
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "seed")
+    git("tag", "gen/0")
+    executable.write_text("unreviewed change")
+    ctx = SimpleNamespace(parent="0", config={"use_evolved_agent": True})
+    with review_checkout(tmp_path, ctx) as reviewer:
+        assert (reviewer / "target/agent").read_bytes() == b"original\n\0"
+    assert not reviewer.exists()
+    assert executable.read_text() == "unreviewed change"
+    relative = Path("artifacts/generations/0/meta-harness")
+    stale = tmp_path / relative / "target/stale"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("proposer artifact")
+    index = publish(tmp_path, tmp_path, relative, "0", None, {"a": 1}, [trial("a", 1)])
+    actual = tmp_path / index["source"]
+    assert [f.name for f in actual.iterdir()] == ["agent"]
+    assert (actual / "agent").read_bytes() == b"original\n\0"
+    assert (actual / "agent").stat().st_mode & 0o100
+    assert not (tmp_path / index["traces"]).is_symlink()
+    assert stale.read_text() == "proposer artifact"
+
+
+def test_modular_policy_diff_preserves_unrelated_config_and_comments(tmp_path):
+    file = tmp_path / MINI
+    file.parent.mkdir(parents=True)
+    suffix = "  # keep this comment\n  instance_template: |\n    {{ task }}\nmodel:\n  name: 'unchanged'\n"
+    source = "agent:\n  system_template: |\n    base system\n" + suffix
+    file.write_text(source)
+    compose(tmp_path, [policy_update("tools")])
+    once = file.read_text()
+    assert once.endswith("    base system\n" + suffix)
+    compose(tmp_path, [policy_update("tools")])
+    assert file.read_text() == once
+    file.write_text("agent:\n  system_template: seed  # retained\n" + suffix)
+    compose(tmp_path, [policy_update("tools")])
+    assert file.read_text().endswith("  # retained\n" + suffix)

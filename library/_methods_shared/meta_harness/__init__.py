@@ -2,7 +2,7 @@
 
 import io
 import subprocess
-import tarfile
+import tempfile
 from pathlib import Path
 from statistics import mean
 
@@ -10,20 +10,33 @@ from library._methods_shared.harness_search.trials import read, save
 
 
 def snapshot(checkout, genid, output):
-    data = subprocess.run(
-        ["git", "archive", "--format=tar", f"gen/{genid}", "--", "target"],
-        cwd=checkout,
-        capture_output=True,
-        check=True,
-    ).stdout
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        for entry in archive:
-            path = Path(entry.name)
-            if not entry.isfile() or ".." in path.parts or path.parts[0] != "target":
-                continue
-            destination = output / path
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(archive.extractfile(entry).read())
+    # Git archive honors export-ignore and export-subst, which can change the measured source.
+    tree = subprocess.check_output(["git", "ls-tree", "-rz", f"gen/{genid}", "--", "target"], cwd=checkout)
+    files = []
+    for raw in tree.split(b"\0"):
+        if not raw:
+            continue
+        metadata, filename = raw.split(b"\t", 1)
+        mode, _, oid = metadata.split()
+        if mode in (b"100644", b"100755"):
+            files.append((mode, oid, Path(filename.decode(errors="surrogateescape"))))
+    blobs = io.BytesIO(
+        subprocess.check_output(
+            ["git", "cat-file", "--batch"], cwd=checkout, input=b"".join(oid + b"\n" for _, oid, _ in files)
+        )
+    )
+    for mode, oid, path in files:
+        obj, kind, size = blobs.readline().split()
+        if obj != oid or kind != b"blob" or path.parts[0] != "target" or ".." in path.parts:
+            raise ValueError("Invalid source entry in Meta-Harness history")
+        content = blobs.read(int(size))
+        if blobs.read(1) != b"\n":
+            raise ValueError("Truncated source entry in Meta-Harness history")
+        destination = output / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+        if mode == b"100755":
+            destination.chmod(destination.stat().st_mode | 0o100)
 
 
 def entry(genid, parent, scores, path, cases):
@@ -59,6 +72,10 @@ def frontier(entries):
 
 def publish(workspace, checkout, relative, genid, parent, scores, cases):
     root = workspace / relative
+    if root.exists() or root.is_symlink():
+        # A proposal may already have written its own files in this generation's artifact directory.
+        root = Path(tempfile.mkdtemp(dir=root.parent, prefix=root.name + "-"))
+        relative = root.relative_to(workspace)
     snapshot(checkout, genid, root)
     save(root / "cases.json", cases)
     return entry(genid, parent, scores, relative, cases)

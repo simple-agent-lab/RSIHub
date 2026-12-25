@@ -486,14 +486,19 @@ def _run_harbor_digester(
             response_file=DIGESTER_RESPONSE_FILE,
         )
         parsed = _extract_json_object(res.output)
-        if isinstance(parsed, dict):
-            parsed["task_id"] = task_id
-            parsed.setdefault("lens", lens)
-            return parsed
+        field = {"success": "habits", "failure": "blocker", "capability_gap": "wanted"}[lens]
+        if not isinstance(parsed, dict) or parsed.get("lens", lens) != lens or not parsed.get(field):
+            raise ValueError(f"Invalid {lens} digest for {task_id}")
+        if lens == "success" and (
+            not isinstance(parsed[field], list)
+            or not all(isinstance(h, dict) and h.get("habit") for h in parsed[field])
+        ):
+            raise ValueError(f"Invalid success habits for {task_id}")
+        return {**parsed, "task_id": task_id, "lens": lens, "source": "model"}
     except (AgentCommandError, RuntimeError, ValueError):
         if not fallback_deterministic:
             raise
-    return _deterministic_digest(case, lens, 1200)
+    return {**_deterministic_digest(case, lens, 1200), "source": "fallback"}
 
 
 def _run_harbor_batch_analyst(
@@ -554,18 +559,16 @@ def _run_harbor_batch_analyst(
             response_file=ANALYST_RESPONSE_FILE,
         )
         parsed = _extract_json_object(res.output)
-        if isinstance(parsed, dict) and any(
-            isinstance(parsed.get(key), list) for key in ("failure_modes", "capability_gaps", "success_habits")
+        keys = ("failure_modes", "capability_gaps", "success_habits")
+        if not isinstance(parsed, dict) or not all(
+            isinstance(parsed.get(key), list) and all(isinstance(item, dict) for item in parsed[key]) for key in keys
         ):
-            return {
-                "failure_modes": list(parsed.get("failure_modes") or []),
-                "capability_gaps": list(parsed.get("capability_gaps") or []),
-                "success_habits": list(parsed.get("success_habits") or []),
-            }
+            raise ValueError("Invalid RRSI batch analysis")
+        return {**{key: parsed[key] for key in keys}, "source": "model"}
     except (AgentCommandError, RuntimeError, ValueError):
         if not fallback_deterministic:
             raise
-    return _deterministic_three_lens_report(digests, prior_modes, prior_habits)
+    return {**_deterministic_three_lens_report(digests, prior_modes, prior_habits), "source": "fallback"}
 
 
 def _render_feedback_markdown(
@@ -706,6 +709,14 @@ class RrsiAnalyze(AnalyzeOperator):
                 digests.append(_deterministic_digest(rep_case, lens, field_limit))
             report = _deterministic_three_lens_report(digests, prior_modes, prior_habits)
 
+        analyst_source = report.pop("source", "deterministic")
+        model_digests = sum(d.get("source") == "model" for d in digests)
+        provenance = {
+            "used_llm": bool(model_digests) or analyst_source == "model",
+            "analyst_source": analyst_source,
+            "model_digests": model_digests,
+            "fallback_digests": sum(d.get("source") == "fallback" for d in digests),
+        }
         write_json_atomic(
             global_path,
             {
@@ -722,7 +733,7 @@ class RrsiAnalyze(AnalyzeOperator):
             evidence_dir / "diagnosis.json",
             {
                 "schema": "rrsi_three_lens_v1",
-                "used_llm": use_llm,
+                **provenance,
                 "report": report,
                 "digests": digests,
             },
@@ -745,7 +756,7 @@ class RrsiAnalyze(AnalyzeOperator):
             "failure_modes": len(report.get("failure_modes") or []),
             "capability_gaps": len(report.get("capability_gaps") or []),
             "success_habits": len(report.get("success_habits") or []),
-            "used_llm": use_llm,
+            **provenance,
             "top_modes": [
                 str(m.get("mode"))
                 for m in (report.get("failure_modes") or [])[:5]

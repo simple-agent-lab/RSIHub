@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
-from statistics import mean
 from typing import Any
 
 import yaml
@@ -18,6 +16,7 @@ from evolve.frozen.config import Config, array, boolean, string
 from evolve.frozen.interfaces import OperatorContext, ValidateOperator, ValidateResult
 from evolve.patching import patch_parent_ref
 from evolve.splits import load_manifest, selected_task_names
+from library._methods_shared.harness_search.trials import rates, train_cases
 from library._methods_shared.rrsi import precheck, read_json_safe, write_json_atomic
 from library._shared.harbor import HarborRollout
 
@@ -121,24 +120,19 @@ def _split_task_sets(workspace: Path) -> tuple[list[str], list[str]]:
         return [], []
 
 
-def _train_rewards(cases: list[dict[str, Any]]) -> dict[str, list[float]]:
-    rewards: dict[str, list[float]] = defaultdict(list)
-    for case in cases:
-        reward = case.get("reward")
-        if case.get("task_name") and isinstance(reward, (int, float)) and not isinstance(reward, bool):
-            rewards[case["task_name"]].append(float(reward))
-    return rewards
-
-
 def _compare_train(checkout: Path, ctx: OperatorContext, train_ids: list[str]) -> dict[str, Any]:
     """Reuse the two liveness trials in the paired comparison. No extra task partition."""
-    parent = read_json_safe(ctx.run_dir / "rollout" / "cases.json") or []
+    parent = train_cases(checkout, ctx.run_dir / "rollout" / "cases.json")
     names = sorted({case["task_name"] for case in parent if case.get("task_name")})
     if not names or not set(names).issubset(train_ids):
         return {"accept": False, "reason": "missing or invalid parent Train batch"}
     cfg = operator_runtime_config(operator_blocks(checkout), "rollout")
     attempts = int(cfg.get("n_attempts", 1))
-    child = []
+    before = rates(parent, names, attempts)
+    expected_tasks = min(len(train_ids), int(cfg.get("budget_tasks") or len(train_ids)))
+    if before is None or len(names) != expected_tasks:
+        return {"accept": False, "reason": "incomplete or invalid parent Train trials"}
+    after = {}
     for stage, tasks in (("smoke", names[:2]), ("remaining", names[2:])):
         if not tasks:
             continue
@@ -154,23 +148,17 @@ def _compare_train(checkout: Path, ctx: OperatorContext, train_ids: list[str]) -
         trial_ctx = replace(ctx, checkout=checkout, run_dir=root, config=config)
         result = HarborRollout().rollout(checkout, trial_ctx)
         write_json_atomic(root / "rollout" / "summary.json", result.summary)
-        cases = read_json_safe(root / "rollout" / "cases.json") or []
-        if stage == "smoke":
-            scores = _train_rewards(cases)
-            if any(len(scores[name]) != attempts for name in tasks) or any(
-                (case.get("exception") or {}).get("type") for case in cases
-            ):
-                return {"accept": False, "reason": "Train smoke trials missing or raised exceptions", "smoke": tasks}
-        child.extend(cases)
-    before, after = _train_rewards(parent), _train_rewards(child)
-    paired = {
-        name: {"parent": mean(before[name]), "candidate": mean(after[name])}
-        for name in names
-        if len(before[name]) == len(after[name]) == attempts
-    }
+        cases = train_cases(checkout, root / "rollout" / "cases.json")
+        scores = rates(cases, tasks, attempts)
+        if stage == "smoke" and (scores is None or any((c.get("exception") or {}).get("type") for c in cases)):
+            return {"accept": False, "reason": "Train smoke trials missing or raised exceptions", "smoke": tasks}
+        if scores is None:
+            return {"accept": False, "reason": "incomplete or invalid candidate Train trials", "smoke": names[:2]}
+        after.update(scores)
+    paired = {name: {"parent": before[name], "candidate": after[name]} for name in names}
     return {
-        "accept": bool(paired),
-        "reason": "paired Train comparison" if paired else "no comparable Train tasks",
+        "accept": True,
+        "reason": "paired Train comparison",
         "smoke": names[:2],
         "paired": paired,
         "unmeasured": sorted(set(names) - paired.keys()),

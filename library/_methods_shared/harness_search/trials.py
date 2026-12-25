@@ -23,12 +23,12 @@ def read(path: Path, default=None):
 def train_cases(checkout, path):
     """Honor the benchmark deadline rule while keeping raw logs unmodified."""
     cases = read(path, [])
-    if load_config(checkout / "evolve.yaml")["evaluator"].get("benchmark_timeout_is_zero"):
+    if load_config(checkout / "evolve.yaml").get("evaluator", {}).get("benchmark_timeout_is_zero"):
         for case in cases:
             if (
                 (case.get("exception") or {}).get("type") == "AgentTimeoutError"
-                and case.get("outcome") == "agent_error"
-                and case.get("reward") is None
+                and case.get("outcome") in {"agent_error", "failed"}
+                and case.get("reward") in (None, 0)
             ):
                 case.update(reward=0.0, outcome="failed", scored_timeout=True)
     return cases
@@ -40,12 +40,14 @@ def execution_failed(cases):
 
 def rates(cases, tasks, attempts):
     """Return None for missing trials, wrong membership, infrastructure failures or duplicates."""
+    if execution_failed(cases):
+        return None
     scores = defaultdict(list)
     seen = set()
     for case in cases:
         name = case.get("task_name")
         trial = case.get("trial_name")
-        if trial and (name, trial) in seen:
+        if (name, trial) in seen or (attempts > 1 and not trial):
             return None
         seen.add((name, trial))
         value = case.get("reward")

@@ -17,6 +17,7 @@ from evolve.frozen import sdk
 from evolve.frozen.config import integer, number, string
 from evolve.frozen.interfaces import MutateOperator, MutateResult, OperatorContext
 from evolve.patching import create_candidate_patch, load_surface_policy, patch_parent_ref
+from library._methods_shared.harness_search.edit import review_checkout
 from library._methods_shared.rrsi import (
     PATTERN_LIBRARY,
     PROPOSER_CONSTITUTION,
@@ -619,15 +620,16 @@ class RrsiMutate(MutateOperator):
                     untried=explore["untried"],
                 )
                 try:
-                    c_res = run_readonly_agent(
-                        checkout,
-                        critic_prompt,
-                        critic_ctx,
-                        output_dir=mutate_dir / "critic_runs" / f"attempt-{attempt}",
-                        job_name=f"rrsi-critic-gen-{re.sub(r'[^A-Za-z0-9_.-]+', '-', str(ctx.genid))}-a{attempt}",
-                        timeout_s=critic_timeout_s,
-                        response_file=CRITIC_RESPONSE_FILE,
-                    )
+                    with review_checkout(checkout, critic_ctx) as reviewer:
+                        c_res = run_readonly_agent(
+                            reviewer,
+                            critic_prompt,
+                            replace(critic_ctx, checkout=reviewer),
+                            output_dir=mutate_dir / "critic_runs" / f"attempt-{attempt}",
+                            job_name=f"rrsi-critic-gen-{re.sub(r'[^A-Za-z0-9_.-]+', '-', str(ctx.genid))}-a{attempt}",
+                            timeout_s=critic_timeout_s,
+                            response_file=CRITIC_RESPONSE_FILE,
+                        )
                     total_usage = _merge_usage(total_usage, _safe_usage(c_res.usage))
                     critic_verdict = parse_critic_verdict(c_res.output)
                 except (AgentCommandError, RuntimeError, ValueError) as exc:
