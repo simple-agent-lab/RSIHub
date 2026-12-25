@@ -40,6 +40,7 @@ nav:
   - Quick start: QUICKSTART.md
   - Concepts:
       - Framework design: concepts/design.md
+      - Harness search protocols: harness-search.md
       - Source architecture map: ARCHITECTURE.md
   - Guides:
       - Creating a custom recipe: guides/custom-recipes.md

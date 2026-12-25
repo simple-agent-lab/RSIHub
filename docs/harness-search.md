@@ -1,6 +1,6 @@
 # Harness search in RSIHub
 
-These six [recipes](../recipes/README.md) use the standard driver. The original methods differ in how they use experience, select edits and decide which behaviors to preserve. All code that controls the experiments stays outside the candidate surface.
+These six [recipes](https://github.com/simple-agent-lab/RSIHub/blob/main/recipes/README.md) use the standard driver. The original methods differ in how they use experience, select edits and decide which behaviors to preserve. All code that controls the experiments stays outside the candidate surface.
 
 | Stage | Meta-Harness | DarwinX | ModularRSI |
 | --- | --- | --- | --- |

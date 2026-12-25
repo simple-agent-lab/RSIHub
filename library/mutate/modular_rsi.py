@@ -1,4 +1,4 @@
-"""Evolve independent modules, screen their diffs and run a cross-module integration pass."""
+"""Edit independent modules, screen their diffs and run a cross-module integration pass."""
 
 import json
 import subprocess
