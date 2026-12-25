@@ -1,7 +1,4 @@
-"""Thin read-only convenience layer over workspace files.
-
-Files remain the source of truth; operators may parse them directly.
-"""
+"""Read-only convenience layer over workspace files."""
 
 from __future__ import annotations
 
@@ -15,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ..archive import MECHANISM_EVAL_FIELD, RECEIPT_CERTIFIED_FIELD, STAMPED_FIELDS
+from ..config import generation_fan_out
 from ..evaluation.diagnostics import validate_evaluation_diagnostics_payload
 from ..git import head_tag, working_tree_changed_paths
 from ..surface import check_paths, surface_patterns
@@ -247,16 +245,17 @@ def _rng_seed(seed: int | str, genid: str, parent: str | None) -> int:
 
 def _context(config: dict[str, Any]) -> OperatorContext:
     seed = config.get("seed", 0)
+    workspace = Path(os.environ["EVOLVE_WORKSPACE"])
     genid = os.environ["EVOLVE_GENID"]
     parent = os.environ.get("EVOLVE_PARENT") or None
     return OperatorContext(
-        workspace=Path(os.environ["EVOLVE_WORKSPACE"]),
+        workspace=workspace,
         checkout=Path(os.environ["EVOLVE_CHECKOUT"]),
         run_dir=Path(os.environ["EVOLVE_RUN_DIR"]),
         genid=genid,
         parent=parent,
         round=None,
-        fan_out=1,
+        fan_out=generation_fan_out(workspace, genid),
         config=config,
         rng=random.Random(_rng_seed(seed, genid, parent)),
         timeout_s=float(os.environ["EVOLVE_STAGE_TIMEOUT_S"]),

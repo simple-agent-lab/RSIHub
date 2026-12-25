@@ -24,7 +24,17 @@ from evolve.workspace import init_workspace as create_workspace
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_RECIPES = ROOT / "tests" / "fixtures" / "recipes"
 FIXTURE_SEEDS = ROOT / "tests" / "fixtures" / "seeds"
-UV_SOURCE_RECIPES = {"aevolve_miniswe", "ahe", "gepa_miniswe", "hill_climb", "hyperagents"}
+UV_SOURCE_RECIPES = {
+    "aevolve_miniswe",
+    "ahe",
+    "gepa_miniswe",
+    "hill_climb",
+    "hyperagents",
+    "rrsi",
+    "meta_harness",
+    "darwinx",
+    "modular_rsi",
+}
 TB20_FULL_RECIPES = {
     "aevolve",
     "aevolve_miniswe",
@@ -36,6 +46,14 @@ TB20_FULL_RECIPES = {
     "hill_climb_codex",
     "hyperagents",
     "hyperagents_codex",
+    "meta_harness",
+    "meta_harness_codex",
+    "darwinx",
+    "darwinx_codex",
+    "modular_rsi",
+    "modular_rsi_codex",
+    "rrsi",
+    "rrsi_codex",
 }
 
 

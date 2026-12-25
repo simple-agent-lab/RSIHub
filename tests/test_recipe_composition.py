@@ -48,6 +48,14 @@ CASES = {
     "hyperagents": ("external", CANDIDATE, FILE_TASK),
     "hill_climb_codex": ("codex", "target.agent:HarborAgent", "codex"),
     "hyperagents_codex": ("codex", "target.agent:HarborAgent", "codex"),
+    "meta_harness": ("external", CANDIDATE, "codex"),
+    "meta_harness_codex": ("codex", "target.agent:HarborAgent", "codex"),
+    "darwinx": ("external", CANDIDATE, "codex"),
+    "darwinx_codex": ("codex", "target.agent:HarborAgent", "codex"),
+    "modular_rsi": ("external", CANDIDATE, "codex"),
+    "modular_rsi_codex": ("codex", "target.agent:HarborAgent", "codex"),
+    "rrsi": ("external", CANDIDATE, "codex"),
+    "rrsi_codex": ("codex", "target.agent:HarborAgent", "codex"),
 }
 MINISWE_REVISION = "388da74aad620a384ab47669b17c52133e30e7c3"
 

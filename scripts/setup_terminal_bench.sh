@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 
 case "$RECIPE" in
-  aevolve|aevolve_miniswe|ahe|ahe_codex|gepa|gepa_miniswe|hill_climb|hill_climb_codex|hyperagents|hyperagents_codex|hyperagents_dsh) ;;
+  aevolve|aevolve_miniswe|ahe|ahe_codex|darwinx|darwinx_codex|gepa|gepa_miniswe|hill_climb|hill_climb_codex|hyperagents|hyperagents_codex|hyperagents_dsh|meta_harness|meta_harness_codex|modular_rsi|modular_rsi_codex|rrsi|rrsi_codex) ;;
   *)
     [[ -f "$RECIPE" || -f "$RECIPE/evolve.yaml" ]] || {
       echo "unsupported recipe; supported recipes are Terminal-Bench profiles or a recipe YAML path" >&2; exit 2;

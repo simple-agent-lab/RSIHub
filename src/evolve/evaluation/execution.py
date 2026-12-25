@@ -82,6 +82,8 @@ def evaluate(
                 if mode is ContractMode.STRICT
                 else load_config(checkout / "evolve.yaml")["evaluator"]
             )
+            split_name = evaluation_split_name(evaluator, purpose)
+            partial_floor = float(evaluator.get("partial_floor", 0.9))
             timeout_zero = evaluator_boolean(evaluator, "benchmark_timeout_is_zero")
             if mode is ContractMode.STRICT:
                 contract = resolve_evaluation_contract(
@@ -158,7 +160,7 @@ def evaluate(
                 contract_path = run_dir / "evaluation-contract.json"
                 write_evaluation_contract(contract_path, contract)
                 base["contract_id"] = contract.contract_id
-                base["evaluation_contract"] = _evaluation_contract_reference(workspace, contract_path)
+                base["evaluation_contract"] = _receipt_reference(workspace, contract_path)
             try:
                 try:
                     preflight = (
@@ -192,7 +194,7 @@ def evaluate(
                             ),
                             setup_outcome=setup_outcome,
                             setup_reason=preflight.failure_message or "ordinary preflight failed",
-                            partial_floor=float(evaluator.get("partial_floor", 0.9)),
+                            partial_floor=partial_floor,
                             benchmark_timeout_is_zero=timeout_zero,
                             cost_usd=0.0,
                             wall_s=time.monotonic() - start,
@@ -227,7 +229,7 @@ def evaluate(
                             trials=contract_trials(contract, ()),
                             setup_outcome=Outcome.INFRASTRUCTURE_FAILED,
                             setup_reason=verification.reason,
-                            partial_floor=float(evaluator.get("partial_floor", 0.9)),
+                            partial_floor=partial_floor,
                             benchmark_timeout_is_zero=timeout_zero,
                             cost_usd=0.0,
                             wall_s=time.monotonic() - start,
@@ -250,7 +252,7 @@ def evaluate(
                             ),
                             setup_outcome=runtime.outcome,
                             setup_reason=runtime.reason,
-                            partial_floor=float(evaluator.get("partial_floor", 0.9)),
+                            partial_floor=partial_floor,
                             benchmark_timeout_is_zero=timeout_zero,
                             cost_usd=0.0,
                             wall_s=time.monotonic() - start,
@@ -263,7 +265,7 @@ def evaluate(
                             genid,
                             task_limit,
                             purpose,
-                            evaluation_split_name(evaluator, purpose),
+                            split_name,
                             runtime,
                             run_plan_path,
                             prepare_execution_environment(
@@ -301,7 +303,7 @@ def evaluate(
                             trials=trials,
                             setup_outcome=setup_outcome,
                             setup_reason=setup_reason,
-                            partial_floor=float(evaluator.get("partial_floor", 0.9)),
+                            partial_floor=partial_floor,
                             benchmark_timeout_is_zero=timeout_zero,
                             cost_usd=read_cost(run_dir),
                             wall_s=time.monotonic() - start,
@@ -348,13 +350,6 @@ def _evaluation_artifact_reference(workspace: Path, run_dir: Path) -> dict[str, 
         if path.exists()
         else None
     )
-
-
-def _evaluation_contract_reference(workspace: Path, path: Path) -> dict[str, str]:
-    return {
-        "path": path.resolve().relative_to(workspace.resolve()).as_posix(),
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-    }
 
 
 def _receipt_reference(workspace: Path, receipt: Path | None) -> dict[str, str] | None:

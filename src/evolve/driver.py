@@ -3,6 +3,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -26,7 +27,14 @@ from .archive import (
     rows_by_genid,
 )
 from .candidate.snapshot import build_candidate_snapshot, commit_candidate_snapshot
-from .config import evaluator_anchor, evaluator_sampling, experiment_id, operator_blocks, operator_runtime_config
+from .config import (
+    evaluator_anchor,
+    evaluator_sampling,
+    experiment_id,
+    experiment_values,
+    operator_blocks,
+    operator_runtime_config,
+)
 from .doctor import ensure_evaluator_ready
 from .evaluation import (
     CANONICAL_OUTCOMES,
@@ -158,54 +166,109 @@ def _run_locked(options: RunOptions, workspace: Path) -> None:
     _ensure_genesis_anchor_evaluated(workspace)
     operators_config = operator_blocks(workspace)
 
+    shared = experiment_values(workspace).get("shared_parent_evidence", "").lower() == "true"
     for gen in range(1, options.max_generations + 1):
-        genids = [
-            format_genid(gen, child_index, options.children_per_gen) for child_index in range(options.children_per_gen)
-        ]
+        generation_dir = _run_dir(workspace, str(gen))
+        generation_dir.mkdir(parents=True, exist_ok=True)
+        fan_out = generation_dir / "fan-out"
+        if not fan_out.is_file():
+            fan_out.write_text(str(options.children_per_gen) + "\n")
+        count = int(fan_out.read_text())
+        genids = [format_genid(gen, child_index, count) for child_index in range(count)]
         rows = rows_by_genid(workspace)
         pending_eval_gate_record = _evaluation_pending_gate_record_genids(workspace)
+        rec_enabled = _operator_present(operators_config, "record")
         pending = [
-            genid for genid in genids if _generation_is_pending(rows.get(genid, {}), genid in pending_eval_gate_record)
+            genid
+            for genid in genids
+            if _generation_is_pending(
+                rows.get(genid, {}), genid in pending_eval_gate_record, record_present=rec_enabled
+            )
         ]
         if not pending:
             continue
 
         round_number = None
-        selected = _select_generation_parents(
-            workspace,
-            exp_id,
-            gen,
-            pending,
-            options.children_per_gen,
-            operators_config,
+        need_select = [
+            genid
+            for genid in pending
+            if not tag_exists(workspace, f"gen/{genid}")
+            and not (
+                evaluation_status(rows.get(genid, {})) in TERMINAL_STATUSES
+                and rows.get(genid, {}).get("parent") is not None
+            )
+        ]
+        selected = (
+            _select_generation_parents(
+                workspace,
+                exp_id,
+                gen,
+                need_select,
+                count,
+                operators_config,
+            )
+            if need_select
+            else {}
         )
+        # Finish all drafts before any sibling can see this generation's Gate outcomes.
+        if shared and count > 1:
+            for genid, parent in selected.items():
+                _run_child(
+                    workspace,
+                    exp_id,
+                    genid,
+                    parent,
+                    round_number,
+                    operators_config,
+                    evidence_root=generation_dir / "parent-evidence",
+                )
         for genid in genids:
             row = rows_by_genid(workspace).get(genid, {})
             pending_eval_gate_record = genid in _evaluation_pending_gate_record_genids(workspace)
-            if not _generation_is_pending(row, pending_eval_gate_record):
+            if not _generation_is_pending(row, pending_eval_gate_record, record_present=rec_enabled):
                 continue
             tag = f"gen/{genid}"
+            is_tagged = tag_exists(workspace, tag)
             parent = selected.get(genid)
-            if parent is None and tag_exists(workspace, tag):
+            if parent is None and (is_tagged or evaluation_status(row) in TERMINAL_STATUSES):
                 existing_parent = row.get("parent")
                 parent = str(existing_parent) if existing_parent is not None else None
             if parent is None:
                 continue
-            if tag_exists(workspace, tag):
+            if is_tagged:
                 _resume_tagged_child(workspace, exp_id, genid, parent, round_number, operators_config)
-                continue
-            _run_child(workspace, exp_id, genid, parent, round_number, operators_config)
+            elif (
+                evaluation_status(row) in TERMINAL_STATUSES and rec_enabled and not _record_attempted(workspace, genid)
+            ):
+                _run_terminal_record(
+                    workspace,
+                    exp_id,
+                    genid,
+                    parent,
+                    operators_config,
+                    None,
+                    round_number=round_number,
+                    operator_ref=f"gen/{parent}",
+                    allowed_fields=RECORD_ANNOTATION_FIELDS if "valid_parent" in row else frozenset(),
+                )
+            else:
+                _run_child(workspace, exp_id, genid, parent, round_number, operators_config)
     _maybe_final_anchor(workspace, options.max_generations)
 
 
 def _maybe_final_anchor(workspace: Path, generation: int) -> None:
-    if generation <= 0 or evaluator_anchor(workspace).get("final") is not True:
+    anchor = evaluator_anchor(workspace)
+    if generation <= 0 or anchor.get("final") is not True:
         return
     manifest = load_manifest(workspace / "evaluator" / "splits.json")
     if not selected_task_names(manifest, "sealed"):
         return
     candidates = ArchiveView(workspace).valid_parents()
-    candidate = best_row(workspace) or max(
+    selection = anchor.get("selection", "best")
+    if selection not in ("best", "newest"):
+        raise ValueError("evaluator.anchor.selection must be 'best' or 'newest'")
+    ranked = best_row(workspace) if selection == "best" else None
+    candidate = ranked or max(
         candidates,
         key=lambda row: (generation_number(str(row.get("genid"))) or -1, str(row.get("genid"))),
         default=None,
@@ -288,6 +351,8 @@ def _run_child(
     parent: str,
     round_number: int | None,
     operators_config: dict[str, Any],
+    *,
+    evidence_root: Path | None = None,
 ) -> None:
     child = _child_worktree_path(workspace, genid)
     recorded = False
@@ -314,13 +379,33 @@ def _run_child(
             record_terminal_attempt(None)
             return
 
+        run_dir = _run_dir(workspace, genid)
+        snapshot = evidence_root / parent_commit if evidence_root else None
+        reuse = snapshot is not None and snapshot.is_dir()
         stages = ["rollout"]
         if _operator_present(operators_config, "analyze"):
             stages.append("analyze")
-        stages.append("mutate")
-        for name in stages:
-            if name == "mutate" and _operator_present(operators_config, "analyze"):
-                write_feedback_bundle(workspace=workspace, run_dir=_run_dir(workspace, genid))
+        if reuse and snapshot is not None:
+            shutil.copytree(snapshot, run_dir, symlinks=True, dirs_exist_ok=True)
+            stages = []
+        for name in [*stages, "mutate"]:
+            if name == "mutate" and not reuse:
+                if "analyze" in stages:
+                    write_feedback_bundle(workspace=workspace, run_dir=run_dir)
+                if snapshot is not None:
+                    # Publish atomically before the first proposer can add its own files.
+                    snapshot.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(dir=snapshot.parent) as tmp:
+                        frozen = Path(tmp) / "inputs"
+                        for stage in [*stages, "feedback"]:
+                            if (run_dir / stage).is_dir():
+                                shutil.copytree(
+                                    run_dir / stage,
+                                    frozen / stage,
+                                    symlinks=True,
+                                    ignore=shutil.ignore_patterns("judge") if stage == "analyze" else None,
+                                )
+                        frozen.rename(snapshot)
             if not _run_operator_or_fail(
                 name=name,
                 checkout=child,
@@ -417,6 +502,9 @@ def _run_child(
                 return
 
         commit_child(workspace, child, parent, genid)
+
+    if evidence_root is not None:
+        return  # The generation loop evaluates these tags once every draft is ready.
 
     row = rows_by_genid(workspace).get(genid, {})
     if row.get("status") in {"no_proposal", "invalid_proposal", "operator_failed"}:
@@ -535,6 +623,32 @@ def _resume_tagged_child(
         needs_gate_record = genid in _evaluation_pending_gate_record_genids(workspace)
     if needs_gate_record:
         _run_gate_and_record(workspace, exp_id, genid, parent, operators_config, round_number=round_number)
+    elif canonical and _operator_present(operators_config, "record") and not _record_attempted(workspace, genid):
+        _run_terminal_record(
+            workspace,
+            exp_id,
+            genid,
+            parent,
+            operators_config,
+            None,
+            round_number=round_number,
+            operator_ref=f"gen/{genid}",
+            allowed_fields=RECORD_ANNOTATION_FIELDS if "valid_parent" in row else frozenset(),
+        )
+        if _operator_present(operators_config, "reflect"):
+            _run_operator_guarded(
+                name="reflect",
+                checkout=workspace,
+                workspace=workspace,
+                exp_id=exp_id,
+                genid=genid,
+                parent=parent,
+                run_dir=_run_dir(workspace, genid),
+                config_block=_operator_config_block(operators_config, "reflect"),
+                timeout_s=operator_timeout(operators_config, "reflect"),
+                round_number=round_number,
+            )
+        _maybe_quarantine(workspace, genid)
 
 
 def _run_gate_and_record(
@@ -1197,14 +1311,32 @@ def _event_marks_pending_gate_record(event: dict[str, Any]) -> bool:
 
 
 def _event_is_gate_record_event(event: dict[str, Any]) -> bool:
-    if STAMPED_FIELDS.isdisjoint(event) and "record_error" in event:
+    if event.get("pending_gate_record") is False:
+        return True
+    if event.get("status") == "operator_failed" and event.get("operator") == "gate":
         return True
     return STAMPED_FIELDS.isdisjoint(event) and {"valid_parent", "verdict", "reason"} <= set(event)
 
 
-def _generation_is_pending(row: dict[str, Any], needs_gate_record: bool) -> bool:
+def _generation_is_pending(row: dict[str, Any], needs_gate_record: bool, *, record_present: bool = True) -> bool:
     status = evaluation_status(row)
-    return status not in TERMINAL_STATUSES or needs_gate_record
+    needs_record = (
+        record_present
+        and row.get(RECORD_ATTEMPT_FIELD) is not True
+        and (
+            "pending_gate_record" in row
+            or "record_error" in row
+            or (
+                status in UNRETRYABLE_STATUSES
+                and str(row.get("genid") or "0") != "0"
+                and row.get("parent") is not None
+                and row.get("verdict") == "discard"
+                and row.get("valid_parent") is False
+                and "surface_violations" in row
+            )
+        )
+    )
+    return status not in TERMINAL_STATUSES or needs_gate_record or needs_record
 
 
 def _load_gate_payload(run_dir: Path) -> tuple[dict[str, Any] | None, OperatorOutputError | None]:
@@ -1440,7 +1572,7 @@ def _operator_present(operators_config: dict[str, Any], name: str) -> bool:
 
 def _record_attempted(workspace: Path, genid: str) -> bool:
     return any(
-        str(event.get("genid")) == genid and (event.get(RECORD_ATTEMPT_FIELD) is True or "record_error" in event)
+        str(event.get("genid")) == genid and event.get(RECORD_ATTEMPT_FIELD) is True
         for event in read_events(archive_path(workspace))
     )
 

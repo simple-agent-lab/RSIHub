@@ -13,8 +13,7 @@ Key facts for working with RSIHub:
   implementation at `library/<stage>/<name>.py`; a **recipe** is code-free
   selection and configuration of operators; **evaluate** is framework-owned and
   never a selectable operator.
-- Supported recipes: `hill_climb`, `aevolve`, `ahe`, `gepa`, `hyperagents`
-  (with both Codex and MiniSWE variants, plus `hyperagents_dsh` in `recipes/`).
+- The recipe index in `recipes/README.md` lists supported methods, targets and benchmarks.
 - Each experiment is one Git repository (a workspace) created by `evolve init`.
   Evaluators, archive stamps, and the vendored framework mechanism stay outside
   the mutable surface.

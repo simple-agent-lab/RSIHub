@@ -29,6 +29,9 @@ RUNNER_CONFIG = Config(
         ),
         "agent_pythonpath": string(description="Additional agent Python import path."),
         "jobs_dir": string(description="Directory for Harbor job records."),
+        "use_evolved_agent": boolean(
+            description="Run mutation and downstream analysis/judging roles with the evolved candidate agent under target/.",
+        ),
         "editable_mutate_agent_source": string(
             description=(
                 "Optional checkout-relative editable source directory for self-modifiable mutate agents "

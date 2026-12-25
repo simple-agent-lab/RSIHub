@@ -45,15 +45,15 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `composition/cli.py` | 100 | recipe check command rendering human and machine-readable resolved bindings |
 | `composition/materialize.py` | 200 | selected operator freezing, runtime-helper materialization, and provenance manifest entries |
 | `composition/recipe.py` | 300 | strict built-in and path recipe resolution, operator binding validation, and aggregated diagnostics |
-| `config.py` | 225 | read/render `evolve.yaml`, including evaluator repetition and inline runtime normalization |
-| `driver.py` | 1800 | the generation sequencer: orchestrates baseline eval, verbs + operators (incl. novelty, self-modification admission gates, sealed anchors); validates operator outputs; computes verified_fixes; audit quarantine; doctor repair |
+| `config.py` | 225 | read/render `evolve.yaml`, including evaluator repetition, generation fan-out receipts and inline runtime normalization |
+| `driver.py` | 1800 | generation sequencing, baseline and Sealed evaluations, shared parent evidence, operator validation, admission, verified fixes, audit and repair |
 | `doctor.py` | 250 | read-only local/experiment preflight profiles and persisted diagnostic receipts |
 | `evaluator_doctor.py` | 275 | frozen evaluator contract checks for local runtime preparation, task assets, and model-free smoke probes |
 | `evaluation/__init__.py` | 75 | typed evaluation identity, contract, and result facade |
 | `evaluation/contract.py` | 500 | resolve, hash, persist, and project the single authoritative evaluation contract identity |
 | `evaluation/diagnostics.py` | 375 | materialize missing trials and own bounded diagnostic projection and validation |
 | `evaluation/evidence.py` | 175 | evaluator-output reading, validation, and conversion into canonical trial results |
-| `evaluation/execution.py` | 480 | clean-checkout canonical evaluation: preflight gate, run plan, tree assertion, lifecycle, artifacts, and score parsing |
+| `evaluation/execution.py` | 480 | canonical evaluation in a clean checkout with the configured coverage floor, preflight, run plan, tree checks, artifacts and score parsing |
 | `evaluation/legacy.py` | 275 | read-only task-set identity compatibility for pre-contract workspaces |
 | `evaluation/results.py` | 250 | evaluation result types, outcome classification, and persisted record shape |
 | `evaluation/run_plan.py` | 100 | authoritative per-attempt task, trial-count, commit, and runtime plan |
@@ -79,7 +79,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `preflight/prospective.py` | 225 | pre-init checklist mirroring init refusals without writing |
 | `preflight/runner.py` | 350 | ordered validation, typed domain-error mapping, redaction, and model-smoke delegation |
 | `report.py` | 250 | status/report rendering, best-ever recomputation, claim checklist, and certified evidence coverage |
-| `run_summary.py` | 200 | recipe-aware terminal-state assessment and machine-readable run assertion receipts |
+| `run_summary.py` | 200 | recipe- and fan-out-aware terminal-state assessment and machine-readable run assertion receipts |
 | `runtime/__init__.py` | 25 | stable process and evaluation-attempt runtime facade |
 | `runtime/process.py` | 250 | generated-workspace owned-process and evaluation-attempt helpers |
 | `runtime/model_bridge.py` | 175 | container-local HTTP client bridge to the metered file transport without provider credentials |
@@ -96,7 +96,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `splits.py` | 650 | freeze content-backed task identity/membership and materialize authoritative limited runtime selections |
 | `surface.py` | 150 | mutable-surface pattern matching and violation checks |
 | `trace_analysis.py` | 775 | deterministic shared transforms used by the independent analyze operator variants |
-| `workspace.py` | 1100 | `evolve init` scaffolding: file copies, composition materialization, deterministic dataset and Harbor runtime config, protocol stamping, safe seed + mechanism vendoring, inner-skill copy |
+| `workspace.py` | 1100 | materialize selected operators, frozen evaluator files, dataset, Harbor runtime and protocol metadata during `evolve init` |
 | `git.py` | 150 | thin git subprocess helpers — nothing evolve-specific |
 | `harbor_local.py` | 250 | minimal in-place Harbor environment for fast trials against a pre-configured local agent runtime |
 | `host_runtime.py` | 100 | host-side locked runtime process helpers |
@@ -135,7 +135,7 @@ each workspace, immutable there because it sits outside the mutable surface
 | `frozen/public_artifacts.py` | 125 | versioned public artifact and aggregate feedback declarations |
 | `frozen/config.py` | 400 | dependency-free declarative operator config schemas, normalization, inspection descriptions, and path-aware errors |
 | `frozen/interfaces.py` | 375 | operator ABCs, registry, result schemas, and strict operator payload validation |
-| `frozen/sdk.py` | 350 | Python operator entrypoint and file-contract IO; no library algorithm policy |
+| `frozen/sdk.py` | 350 | Python operator entrypoint, effective generation fan-out and file-contract IO; no library algorithm policy |
 
 Total `src/evolve/` budget: **27540 lines**. The budget admits the read-only experiment viewer,
 the explicit content-backed

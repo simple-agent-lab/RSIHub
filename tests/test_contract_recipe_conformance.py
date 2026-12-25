@@ -15,6 +15,14 @@ EXPECTED_OPERATOR_VARIANTS = {
     "gepa_miniswe": ("pareto", "harbor", "gepa", "parent_eligible"),
     "hyperagents": ("score_child_prop", "harbor", "hyperagents", "parent_eligible"),
     "hyperagents_codex": ("score_child_prop", "harbor", "hyperagents", "parent_eligible"),
+    "meta_harness": ("meta_harness", "harbor", "meta_harness", "parent_eligible"),
+    "meta_harness_codex": ("meta_harness", "harbor", "meta_harness", "parent_eligible"),
+    "darwinx": ("darwinx", "harbor", "darwinx", "darwinx"),
+    "darwinx_codex": ("darwinx", "harbor", "darwinx", "darwinx"),
+    "modular_rsi": ("greedy", "harbor", "modular_rsi", "modular_rsi"),
+    "modular_rsi_codex": ("greedy", "harbor", "modular_rsi", "modular_rsi"),
+    "rrsi": ("rrsi", "harbor", "rrsi", "rrsi"),
+    "rrsi_codex": ("rrsi", "harbor", "rrsi", "rrsi"),
 }
 
 
@@ -28,6 +36,14 @@ EXPECTED_OPERATOR_VARIANTS = {
         ("gepa_miniswe", True, ["target/src/minisweagent/config/mini.yaml"]),
         ("hyperagents", True, ["target/**", "operators/**"]),
         ("hyperagents_codex", False, ["target/**", "operators/**"]),
+        ("meta_harness", True, ["target/**"]),
+        ("meta_harness_codex", False, ["target/**"]),
+        ("darwinx", True, ["target/**"]),
+        ("darwinx_codex", False, ["target/**"]),
+        ("modular_rsi", True, ["target/**"]),
+        ("modular_rsi_codex", False, ["target/**"]),
+        ("rrsi", True, ["target/**"]),
+        ("rrsi_codex", False, ["target/**"]),
     ],
 )
 def test_all_partner_recipes_resolve_the_same_automatic_contract_schema(
@@ -49,12 +65,19 @@ def test_all_partner_recipes_resolve_the_same_automatic_contract_schema(
         )
     )
 
-    assert evaluator["repetitions"] == 1
+    repetitions = (
+        5
+        if recipe in {"darwinx", "darwinx_codex"}
+        else 2
+        if recipe in {"rrsi", "rrsi_codex", "meta_harness", "meta_harness_codex", "modular_rsi", "modular_rsi_codex"}
+        else 1
+    )
+    assert evaluator["repetitions"] == repetitions
     assert "k" not in evaluator
     assert contract.schema_version == 1
-    assert contract.repetitions == 1
-    assert len(contract.trial_identities) == len(contract.task_members)
-    assert all(trial.repetition == 0 for trial in contract.trial_identities)
+    assert contract.repetitions == repetitions
+    assert len(contract.trial_identities) == repetitions * len(contract.task_members)
+    assert {trial.repetition for trial in contract.trial_identities} == set(range(repetitions))
     runtime_config = evaluator.get("runtime", {})
     assert "proxy" not in runtime_config
     assert ("candidate" in runtime_config) is managed_candidate

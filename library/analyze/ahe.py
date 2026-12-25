@@ -19,7 +19,7 @@ from evolve.frozen import sdk
 from evolve.frozen.config import Config, boolean, integer, number, string
 from evolve.frozen.config import object as object_field
 from evolve.frozen.interfaces import AnalyzeOperator, AnalyzeResult, OperatorContext
-from evolve.integrations.harbor._agent_roles import uses_miniswe_submission
+from evolve.integrations.harbor._agent_roles import uses_miniswe_meta_submission
 from library._shared.runners import run_readonly_agent
 
 
@@ -411,7 +411,7 @@ def _debugger_prompt(job: TaskAnalysisJob) -> str:
 
 def _debugger_runner_prompt(job: TaskAnalysisJob, config: dict[str, Any]) -> str:
     prompt = _debugger_prompt(job)
-    if not uses_miniswe_submission(config.get("agent")):
+    if not uses_miniswe_meta_submission(config):
         return prompt
     return (
         prompt + "\n\n# MiniSWE submission protocol\n\n"
@@ -431,6 +431,7 @@ _DEBUGGER_RUNNER_KEYS = (
     "agent_kwargs",
     "agent_env",
     "agent_pythonpath",
+    "use_evolved_agent",
 )
 
 
@@ -1082,7 +1083,7 @@ Rank 1-3 highest-leverage, generalizable harness fixes (specifying the target co
 
 def _synthesis_runner_prompt(config: dict[str, Any]) -> str:
     prompt = _SYNTHESIS_PROMPT.format(evidence_path=SYNTHESIS_EVIDENCE_PATH)
-    if not uses_miniswe_submission(config.get("agent")):
+    if not uses_miniswe_meta_submission(config):
         return prompt
     return (
         prompt + "\n\n# MiniSWE submission protocol\n\n"

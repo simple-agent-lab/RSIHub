@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -23,15 +24,23 @@ from evolve.config import load_config
 from evolve.execution_runtime import execution_runtime_config, resolve_execution_runtime
 from evolve.frozen.interfaces import OperatorContext
 from evolve.git import git, head_commit, working_tree_changed_paths
-from evolve.host_runtime import uv_run
-from evolve.integrations.harbor._agent_roles import is_installed_miniswe_agent, uses_miniswe_submission
+from evolve.host_runtime import uv_executable, uv_run
+from evolve.integrations.harbor._agent_roles import (
+    effective_harbor_agent,
+    is_candidate_miniswe_agent,
+    is_installed_miniswe_agent,
+    uses_miniswe_submission,
+)
+from evolve.integrations.harbor._runtime_plan import resolve_mounts
 from evolve.mutate_budget import (
     harbor_mutate_budget,
     uses_harbor_per_attempt_timeout,
 )
 from evolve.patching import SurfacePolicy, load_surface_policy, patch_parent_ref
+from evolve.runtime.uv import candidate_runtime_config, prepare_candidate_runtime
 from evolve.surface import check_paths
 from library._shared.artifacts import ensure_artifact_layout
+from library._shared.trajectory import json_string_forms
 
 _HARBOR_WORKDIR = "/app"
 _ARTIFACT_SOURCE = "/app/task/workspace"
@@ -301,11 +310,23 @@ def _copy_visible_generation_inputs(source: Path, destination: Path) -> None:
                 directory.chmod(stat.S_IMODE(directory.stat().st_mode) | stat.S_IWUSR)
 
 
+def _hidden_siblings(ctx: OperatorContext) -> set[str]:
+    if "-" not in ctx.genid or not load_config(ctx.workspace / "evolve.yaml")["experiment"].get(
+        "shared_parent_evidence"
+    ):
+        return set()
+    generation = ctx.genid.split("-", 1)[0]
+    return {f"{generation}-{index}" for index in range(ctx.fan_out)} - {ctx.genid}
+
+
 def _copy_visible_run_inputs(ctx: OperatorContext, workspace: Path) -> None:
     runs = ctx.workspace / "runs"
     copied_sources: set[Path] = set()
+    hidden = _hidden_siblings(ctx)
     if runs.is_dir():
         for generation in sorted(runs.glob("gen-*")):
+            if generation.name.removeprefix("gen-") in hidden:
+                continue
             if generation.is_dir() and not generation.is_symlink():
                 _copy_visible_generation_inputs(
                     generation,
@@ -321,94 +342,174 @@ def _copy_visible_run_inputs(ctx: OperatorContext, workspace: Path) -> None:
 
 def _private_task_names(workspace: Path, splits: tuple[str, ...] = ("gate", "sealed")) -> tuple[str, ...]:
     path = workspace / "evaluator" / "splits.json"
+    if not path.exists():
+        return ()
     try:
         payload = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return ()
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Unreadable evaluator/splits.json for private split protection: {path}") from exc
     tasks = payload.get("tasks") if isinstance(payload, dict) else None
     if not isinstance(tasks, dict):
-        return ()
+        raise RuntimeError(f"Malformed evaluator/splits.json missing `tasks` mapping: {path}")
+    if "gate" not in tasks:
+        raise RuntimeError(f"Malformed evaluator/splits.json missing required `gate` split: {path}")
     names: set[str] = set()
     for split in splits:
+        if split not in tasks:
+            continue
         values = tasks.get(split)
-        if isinstance(values, list):
-            names.update(name for name in values if isinstance(name, str) and name)
+        if not isinstance(values, list) or any(not isinstance(item, str) or not item.strip() for item in values):
+            raise RuntimeError(f"Malformed evaluator/splits.json `{split}` split list: {path}")
+        names.update(name.strip() for name in values)
     return tuple(sorted(names))
 
 
-def _contains_private_task_name(
+def _check_bundle_file(
     path: Path,
-    pattern: re.Pattern[bytes],
+    pattern: re.Pattern[bytes] | None,
     overlap: int,
-) -> bool:
+    secrets: tuple[bytes, ...],
+) -> None:
+    # Include boundary context across chunks, including for JSON-escaped tokens.
     tail = b""
-    try:
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                content = tail + chunk
-                match = pattern.search(content)
-                if match is not None and match.end() < len(content):
-                    return True
-                tail = content[-overlap:]
-    except OSError:
-        return False
-    return pattern.search(tail) is not None
+    start = 0
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            content = tail + chunk
+            if any(secret in content for secret in secrets):
+                raise RuntimeError("Harbor mutate workspace contains a sensitive token")
+            if pattern is not None:
+                # The first byte of a truncated tail is lookbehind context,
+                # not a new identifier boundary.
+                match = pattern.search(content, start)
+                if match is not None and (not chunk or match.end() < len(content)):
+                    raise RuntimeError("Harbor mutate workspace contains a private gate/sealed task identifier")
+            if not chunk:
+                break
+            start = int(len(content) > overlap)
+            tail = content[-overlap:]
+
+
+def _private_task_base_pattern(private_names: tuple[str, ...]) -> re.Pattern[bytes] | None:
+    if not private_names:
+        return None
+    encoded_names = tuple(name.encode() for name in sorted(private_names, key=len, reverse=True))
+    return re.compile(
+        rb"(?<![A-Za-z0-9-])(?:" + rb"|".join(re.escape(name) for name in encoded_names) + rb")(?![A-Za-z0-9-])"
+    )
 
 
 def _private_task_pattern(private_names: tuple[str, ...]) -> re.Pattern[bytes] | None:
     if not private_names:
         return None
-    encoded_names = tuple(name.encode() for name in private_names)
+    encoded_names = tuple(name.encode() for name in sorted(private_names, key=len, reverse=True))
     return re.compile(
-        rb"(?<!["
-        + _TASK_IDENTIFIER_CHARACTERS
-        + rb"])(?:"
+        rb"(?<![A-Za-z0-9-])(?:"
         + rb"|".join(re.escape(name) for name in encoded_names)
-        + rb")(?!["
-        + _TASK_IDENTIFIER_CHARACTERS
-        + rb"])"
+        + rb")(?:__[A-Za-z0-9_.-]+)?(?![A-Za-z0-9-])"
     )
 
 
-def _redact_private_tasks_from_run_inputs(workspace: Path, private_names: tuple[str, ...]) -> None:
-    """Remove private split identifiers accidentally echoed by train trajectories.
+_SENSITIVE_BUNDLE_ENV_RE = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)", re.IGNORECASE)
 
-    Target agents can inspect resources outside the task checkout and may echo a
-    gate or sealed task name into their command output. The rollout remains
-    valid train evidence, but that incidental identifier must not be forwarded
-    to the mutate operator. Only the disposable copied ``runs`` evidence is rewritten;
-    candidate and durable artifact inputs remain protected by the strict check
-    below.
-    """
 
+def _bundle_secrets(config: Mapping[str, Any] | None = None) -> tuple[bytes, ...]:
+    configured = (config or {}).get("agent_env")
+    environments = [os.environ]
+    if isinstance(configured, dict):
+        environments.append(configured)
+    forms = {
+        form.encode("utf-8", errors="surrogateescape")
+        for env in environments
+        for key, value in env.items()
+        if _SENSITIVE_BUNDLE_ENV_RE.search(str(key)) and isinstance(value, str) and len(value) >= 8
+        for form in json_string_forms(value)
+    }
+    return tuple(sorted(forms, key=len, reverse=True))
+
+
+def _redact_private_tasks_from_run_inputs(
+    workspace: Path,
+    private_names: tuple[str, ...],
+    *,
+    secrets: tuple[bytes, ...] | None = None,
+) -> None:
+    """Sanitize only disposable copies of evidence, including filenames and directory names."""
     pattern = _private_task_pattern(private_names)
-    runs = workspace / "runs"
-    if pattern is None or not runs.is_dir():
+    base_pat = _private_task_base_pattern(private_names)
+    if secrets is None:
+        secrets = _bundle_secrets()
+    if pattern is None and not secrets:
         return
-    for path in runs.rglob("*"):
-        if not path.is_file() or path.is_symlink():
+    for name in ("runs", "artifacts", "training-evidence.json"):
+        root = workspace / name
+        if root.is_symlink():
+            raise RuntimeError("Unexpected link in copied Harbor evidence")
+        if not root.exists():
             continue
-        try:
-            content = path.read_bytes()
-        except OSError:
-            continue
-        redacted = pattern.sub(b"[PRIVATE_TASK]", content)
-        if redacted != content:
-            path.write_bytes(redacted)
+        paths = sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True) if root.is_dir() else [root]
+        for path in paths:
+            if path.is_symlink():
+                raise RuntimeError("Unexpected link in copied Harbor evidence")
+            if path.is_file():
+                content = path.read_bytes()
+                redacted = content
+                for secret in secrets:
+                    redacted = redacted.replace(secret, b"[REDACTED]")
+                if pattern is not None:
+                    redacted = pattern.sub(b"[PRIVATE_TASK]", redacted)
+                if redacted != content:
+                    path.write_bytes(redacted)
+            if path == root:
+                continue
+            raw_name = os.fsencode(path.name)
+            clean = raw_name
+            for secret in secrets:
+                clean = clean.replace(secret, b"REDACTED")
+            if base_pat is not None:
+                clean = base_pat.sub(b"REDACTED_PRIVATE_TASK", clean)
+            if clean != raw_name:
+                clean_stem = os.fsdecode(clean)
+                target_p = path.with_name(clean_stem)
+                idx_dup = 1
+                while target_p.exists() or target_p.is_symlink():
+                    target_p = path.with_name(f"{idx_dup}_{clean_stem}")
+                    idx_dup += 1
+                path.rename(target_p)
 
 
-def _assert_private_tasks_absent(workspace: Path, prompt: str, private_names: tuple[str, ...]) -> None:
-    pattern = _private_task_pattern(private_names)
-    if pattern is None:
+def _assert_private_tasks_absent(
+    workspace: Path,
+    prompt: str,
+    private_names: tuple[str, ...],
+    *,
+    secrets: tuple[bytes, ...] | None = None,
+) -> None:
+    base_pattern = _private_task_base_pattern(private_names)
+    if secrets is None:
+        secrets = _bundle_secrets()
+    if base_pattern is None and not secrets:
         return
-    if pattern.search(prompt.encode()):
+    instruction = prompt.encode()
+    if any(secret in instruction for secret in secrets):
+        raise RuntimeError("Harbor mutate prompt contains a sensitive token")
+    if base_pattern is not None and base_pattern.search(instruction):
         raise RuntimeError("Harbor mutate prompt contains a private gate/sealed task identifier")
-    overlap = max(len(name.encode()) for name in private_names) + 1
+    overlap = max(
+        max((len(name.encode()) for name in private_names), default=0) + 2,
+        max(map(len, secrets), default=0),
+    )
     for path in workspace.rglob("*"):
-        if not path.is_file() or ".git" in path.relative_to(workspace).parts:
+        if ".git" in path.relative_to(workspace).parts:
             continue
-        if _contains_private_task_name(path, pattern, overlap):
-            raise RuntimeError("Harbor mutate workspace contains a private gate/sealed task identifier")
+        name = os.fsencode(path.name)
+        if any(secret in name for secret in secrets):
+            raise RuntimeError("Harbor mutate workspace path contains a sensitive token")
+        if base_pattern is not None and base_pattern.search(name):
+            raise RuntimeError("Harbor mutate workspace path contains a private gate/sealed task identifier")
+        if path.is_file():
+            _check_bundle_file(path, base_pattern, overlap, secrets)
 
 
 def _expose_gate_data(config: dict[str, Any]) -> bool:
@@ -449,7 +550,12 @@ def _copy_artifact_inputs(ctx: OperatorContext, workspace: Path) -> None:
     artifacts = ctx.workspace / "artifacts"
     if artifacts.exists():
         _validate_tree(artifacts)
-        _copy_tree(artifacts, workspace / "artifacts")
+        hidden = _hidden_siblings(ctx)
+
+        def skip_siblings(directory, names):
+            return hidden.intersection(names) if Path(directory) == artifacts / "generations" else set()
+
+        _copy_tree(artifacts, workspace / "artifacts", ignore=skip_siblings)
     (workspace / "artifacts" / "user").mkdir(parents=True, exist_ok=True)
     (workspace / "artifacts" / "generations" / ctx.genid).mkdir(parents=True, exist_ok=True)
 
@@ -461,6 +567,7 @@ def _prepare_bundle(
     surface: SurfacePolicy,
     *,
     prompt: str = "",
+    evidence_packet: str | None = None,
 ) -> _WorkspaceBundle:
     roots = _editable_roots(value, surface)
     for root in roots:
@@ -473,7 +580,15 @@ def _prepare_bundle(
         expose_gate_data = _expose_gate_data(ctx.config)
         if expose_gate_data and _private_task_names(ctx.workspace, ("sealed",)):
             raise RuntimeError("expose_gate_data cannot be enabled when the sealed split is non-empty")
-        if expose_gate_data:
+        if evidence_packet is not None:
+            if expose_gate_data:
+                raise ValueError("an isolated evidence packet requires expose_gate_data=false")
+            workspace.mkdir()
+            ignore = _checkout_copy_ignore(checkout, _ignored_checkout_paths(checkout))
+            for root in roots:
+                _copy_tree(checkout / root, workspace / root, ignore=ignore)
+            (workspace / "training-evidence.json").write_text(evidence_packet)
+        elif expose_gate_data:
             git(checkout, "clone", "--quiet", "--no-hardlinks", str(checkout), str(workspace))
             git(workspace, "checkout", "--quiet", "--detach", head_commit(checkout))
             _copy_full_workspace_inputs(checkout, ctx, workspace)
@@ -481,11 +596,13 @@ def _prepare_bundle(
             workspace.mkdir()
             _copy_checkout_inputs(checkout, workspace, _HIDDEN_WORKSPACE_ROOTS)
             _copy_visible_run_inputs(ctx, workspace)
-        _copy_artifact_inputs(ctx, workspace)
+        if evidence_packet is None:
+            _copy_artifact_inputs(ctx, workspace)
+        private_names = () if expose_gate_data else _private_task_names(ctx.workspace)
+        secrets = _bundle_secrets(ctx.config)
+        _redact_private_tasks_from_run_inputs(workspace, private_names, secrets=secrets)
+        _assert_private_tasks_absent(workspace, prompt, private_names, secrets=secrets)
         if not expose_gate_data:
-            private_names = _private_task_names(ctx.workspace)
-            _redact_private_tasks_from_run_inputs(workspace, private_names)
-            _assert_private_tasks_absent(workspace, prompt, private_names)
             _initialize_sanitized_git(workspace)
         return _WorkspaceBundle(staging, task_root, workspace, roots, _tree_manifest(workspace))
     except Exception:
@@ -631,9 +748,9 @@ def _write_json(path: Path, payload: object) -> None:
     path.chmod(0o600)
 
 
-def _instruction_transport(agent: str, prompt_path: Path) -> dict[str, object]:
+def _instruction_transport(agent: str, prompt_path: Path, *, use_evolved_agent: bool = False) -> dict[str, object]:
     size = prompt_path.stat().st_size
-    safe = is_installed_miniswe_agent(agent)
+    safe = is_installed_miniswe_agent(agent) or (use_evolved_agent and is_candidate_miniswe_agent(agent))
     mode = "mounted-file" if safe else "inline-argument"
     if size > _SAFE_INLINE_INSTRUCTION_BYTES and not safe:
         raise RuntimeError(
@@ -703,7 +820,7 @@ def _append_agent_env(command: list[str], config: dict[str, Any]) -> None:
 
 def _agent_env(config: dict[str, Any]) -> dict[str, str]:
     values: dict[str, str] = {}
-    agent = str(config.get("agent") or "").strip().lower()
+    agent = effective_harbor_agent(config, default="").strip().lower()
     for override, lower, upper in _PROXY_ENV:
         value = os.environ.get(override) or os.environ.get(lower) or os.environ.get(upper)
         if value:
@@ -764,12 +881,47 @@ def _harbor_process_env(
     config: dict[str, Any], values: dict[str, str], *, workspace: Path | None = None
 ) -> dict[str, str]:
     sanitized = dict(values)
-    if str(config.get("agent") or "").strip().lower() == "codex":
+    if effective_harbor_agent(config, default="").strip().lower() == "codex":
         for name in _CREDENTIAL_ENV:
             sanitized.pop(name, None)
     runtime_values = load_config(workspace / "evolve.yaml")["execution_runtime"] if workspace is not None else {}
     runtime = resolve_execution_runtime(execution_runtime_config(runtime_values), sanitized)
     return runtime.process_environment(sanitized)
+
+
+def _normalize_exec_mounts(mounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{key: value for key, value in mount.items() if key != "read_only" or value is True} for mount in mounts]
+
+
+def _ensure_candidate_runtime_warm(checkout: Path, workspace: Path) -> None:
+    evaluator = load_config(checkout / "evolve.yaml").get("evaluator", {})
+    evaluator_map = evaluator if isinstance(evaluator, dict) else {}
+    runtime = candidate_runtime_config(checkout, evaluator_map)
+    if runtime is None:
+        return
+    runtime_root = workspace / "runs" / "runtime"
+    uv_cache = Path(os.environ.get("EVOLVE_UV_CACHE_DIR") or runtime_root / "uv-cache").expanduser().resolve()
+    uv_python = (
+        Path(os.environ.get("EVOLVE_UV_PYTHON_INSTALL_DIR") or runtime_root / "uv-python").expanduser().resolve()
+    )
+    if uv_cache.is_dir() and any(uv_cache.iterdir()) and uv_python.is_dir() and any(uv_python.iterdir()):
+        return
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    lock_path = runtime_root / ".candidate-runtime.lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if uv_cache.is_dir() and any(uv_cache.iterdir()) and uv_python.is_dir() and any(uv_python.iterdir()):
+            return
+        with tempfile.TemporaryDirectory(prefix="meta-runtime-", dir=runtime_root) as tmp_dir:
+            prepared = prepare_candidate_runtime(
+                checkout,
+                Path(tmp_dir),
+                runtime_root,
+                head_commit(checkout),
+                evaluator_map,
+            )
+            if not prepared.ready:
+                raise RuntimeError(f"candidate runtime preparation failed: {prepared.reason}")
 
 
 EDITABLE_MUTATE_AGENT_SOURCE_ENV = "EVOLVE_EDITABLE_MUTATE_AGENT_SOURCE"
@@ -804,6 +956,62 @@ def resolve_editable_mutate_agent_source(checkout: Path, config: Mapping[str, An
     return relative.as_posix()
 
 
+def _candidate_miniswe_exec_inputs(
+    checkout: Path,
+    workspace: Path | None,
+    config: dict[str, Any],
+    agent_env: dict[str, str],
+    *,
+    source_relative: str | None = None,
+) -> tuple[dict[str, str], list[dict[str, Any]], list[str]]:
+    if workspace is not None:
+        _ensure_candidate_runtime_warm(checkout, workspace)
+    evaluator = load_config(checkout / "evolve.yaml").get("evaluator", {})
+    runtime = candidate_runtime_config(checkout, evaluator if isinstance(evaluator, dict) else {})
+    default_cache = (
+        workspace / "runs" / "runtime" / "uv-cache" if workspace is not None else Path.home() / ".evolve" / "uv-cache"
+    )
+    uv_cache = Path(os.environ.get("EVOLVE_UV_CACHE_DIR") or default_cache).expanduser().resolve()
+    mount_env = dict(os.environ)
+    if runtime is not None and workspace is not None and not mount_env.get("EVOLVE_CANDIDATE_RUNTIME_MOUNTS_JSON"):
+        mount_env.setdefault(
+            "EVOLVE_UV_PYTHON_INSTALL_DIR",
+            str((workspace / "runs" / "runtime" / "uv-python").resolve()),
+        )
+    mounts = _normalize_exec_mounts(resolve_mounts(mount_env, uv_cache))
+    python_mount_target = next(
+        (
+            str(mount["target"])
+            for mount in mounts
+            if mount.get("target") in {"/opt/evolve/uv/python", "/installed-agent/uv-python"}
+        ),
+        None,
+    )
+    env = dict(agent_env)
+    candidate_source = (checkout / (source_relative or "target")).resolve()
+    env["EVOLVE_CANDIDATE_SOURCE"] = str(candidate_source)
+    env.setdefault("EVOLVE_UV_BINARY", uv_executable())
+    env.setdefault("UV_CACHE_DIR", "/opt/evolve/uv/cache")
+    env.setdefault("UV_LINK_MODE", "copy")
+    env.setdefault("UV_OFFLINE", "1")
+    if python_mount_target:
+        env.setdefault("UV_PYTHON_INSTALL_DIR", python_mount_target)
+    if runtime is not None:
+        env.setdefault("UV_PYTHON", str(runtime.python))
+    kwargs = config.get("agent_kwargs")
+    if isinstance(kwargs, dict):
+        if kwargs.get("reasoning_effort") is not None:
+            env.setdefault("MINISWE_REASONING_EFFORT", str(kwargs["reasoning_effort"]))
+        if kwargs.get("cost_limit") is not None:
+            env.setdefault("MINISWE_COST_LIMIT", str(kwargs["cost_limit"]))
+        if kwargs.get("step_limit") is not None:
+            env.setdefault("MINISWE_STEP_LIMIT", str(kwargs["step_limit"]))
+    overlays_raw = os.environ.get("EVOLVE_HARBOR_EXTRA_DOCKER_COMPOSE_JSON", "[]")
+    overlays = json.loads(overlays_raw)
+    compose = [str(Path(path).resolve()) for path in overlays] if isinstance(overlays, list) else []
+    return env, mounts, compose
+
+
 def _installed_miniswe_config_command(
     harbor: list[str],
     source: Path,
@@ -816,13 +1024,27 @@ def _installed_miniswe_config_command(
     artifact: str | None,
     agent_timeout_s: float | None,
     checkout: Path | None = None,
+    workspace: Path | None = None,
 ) -> list[str]:
+    agent_name = effective_harbor_agent(config)
     agent_env = _agent_env(config)
     editable_rel = resolve_editable_mutate_agent_source(checkout, config) if checkout is not None else None
     if editable_rel:
         agent_env[EDITABLE_MUTATE_AGENT_SOURCE_ENV] = f"/app/task/workspace/{editable_rel}"
+    mounts: list[dict[str, Any]] = []
+    compose_overlays: list[str] = []
+    if is_candidate_miniswe_agent(agent_name):
+        if checkout is None:
+            raise ValueError("candidate MiniSWE execution requires a checkout path")
+        agent_env, mounts, compose_overlays = _candidate_miniswe_exec_inputs(
+            checkout,
+            workspace,
+            config,
+            agent_env,
+            source_relative=editable_rel,
+        )
     agent: dict[str, Any] = {
-        "name": str(config.get("agent")),
+        "name": agent_name,
         "env": agent_env,
     }
     if agent_timeout_s is not None:
@@ -832,7 +1054,10 @@ def _installed_miniswe_config_command(
         agent["model_name"] = str(model)
     kwargs = config.get("agent_kwargs")
     if isinstance(kwargs, dict) and kwargs:
-        agent["kwargs"] = {str(key): value for key, value in kwargs.items()}
+        excluded_kwargs = {"version"} if is_candidate_miniswe_agent(agent_name) else set()
+        filtered_kwargs = {str(key): value for key, value in kwargs.items() if str(key) not in excluded_kwargs}
+        if filtered_kwargs:
+            agent["kwargs"] = filtered_kwargs
 
     compile_environment: dict[str, Any] = {"paths": [str(source.resolve())]}
     image = config.get("image")
@@ -853,6 +1078,10 @@ def _installed_miniswe_config_command(
     environment_kwargs = config.get("environment_kwargs")
     if isinstance(environment_kwargs, dict):
         environment["kwargs"] = environment_kwargs
+    if mounts:
+        environment["mounts"] = mounts
+    if compose_overlays:
+        environment["extra_docker_compose"] = compose_overlays
     job_config: dict[str, Any] = {
         "job_name": job_name,
         "jobs_dir": str(jobs_root.resolve()),
@@ -862,6 +1091,8 @@ def _installed_miniswe_config_command(
         "environment": environment,
         "agents": [agent],
     }
+    if not artifact:
+        job_config["verifier"] = {"disable": True}
     exec_config = {"map": {"compile": compile_config, "job": job_config}}
     config_path = prompt_path.parent / "exec-config.json"
     _write_json(config_path, exec_config)
@@ -877,7 +1108,7 @@ def _base_command(
     job_name: str,
     config: dict[str, Any],
 ) -> list[str]:
-    agent = str(config.get("agent") or "codex")
+    agent = effective_harbor_agent(config)
     command = [
         *harbor,
         "exec",
@@ -939,9 +1170,11 @@ def _build_command(
     timeout_s: float,
     *,
     checkout: Path | None = None,
+    workspace: Path | None = None,
 ) -> list[str]:
-    agent = str(config.get("agent") or "codex")
-    if is_installed_miniswe_agent(agent):
+    agent = effective_harbor_agent(config)
+    use_evolved = config.get("use_evolved_agent") is True
+    if is_installed_miniswe_agent(agent) or (use_evolved and is_candidate_miniswe_agent(agent)):
         return _installed_miniswe_config_command(
             harbor,
             bundle.task_root,
@@ -953,6 +1186,7 @@ def _build_command(
             artifact=_ARTIFACT_SOURCE,
             agent_timeout_s=timeout_s,
             checkout=checkout,
+            workspace=workspace,
         )
     command = _base_command(harbor, bundle.task_root, prompt_path, jobs_root, tasks_dir, job_name, config)
     editable_rel = resolve_editable_mutate_agent_source(checkout, config) if checkout is not None else None
@@ -974,14 +1208,27 @@ def _run_timeout() -> float | None:
 
 
 def _harbor_compose_projects(command: list[str]) -> list[str]:
+    jobs_root: Path | None = None
+    job_name = ""
     try:
         jobs_root = Path(command[command.index("--jobs-dir") + 1])
     except (ValueError, IndexError):
+        try:
+            exec_cfg = _read_json(Path(command[command.index("--config") + 1]))
+            job_block = ((exec_cfg.get("map") or {}).get("job") or {}) if isinstance(exec_cfg, dict) else {}
+            if isinstance(job_block.get("jobs_dir"), str) and job_block["jobs_dir"]:
+                jobs_root = Path(job_block["jobs_dir"])
+            if isinstance(job_block.get("job_name"), str):
+                job_name = job_block["job_name"]
+        except (ValueError, IndexError):
+            return []
+    if jobs_root is None:
         return []
-    try:
-        job_name = command[command.index("--job-name") + 1]
-    except (ValueError, IndexError):
-        job_name = ""
+    if not job_name:
+        try:
+            job_name = command[command.index("--job-name") + 1]
+        except (ValueError, IndexError):
+            job_name = ""
     search_root = jobs_root / job_name if job_name else jobs_root
     projects: set[str] = set()
     for config_path in search_root.rglob("config.json"):
@@ -1167,7 +1414,7 @@ def _miniswe_exit_status(trial_dir: Path) -> str | None:
     return None
 
 
-def _readonly_artifact_output(trial_dir: Path) -> str:
+def _readonly_artifact_output(trial_dir: Path, filename: str = _READONLY_REPORT) -> str:
     payload = _read_json(trial_dir / "artifacts" / "manifest.json")
     entries = [entry for entry in payload if isinstance(entry, dict)] if isinstance(payload, list) else []
     entry = next((item for item in entries if item.get("source") == _READONLY_ARTIFACT_SOURCE), None)
@@ -1180,17 +1427,17 @@ def _readonly_artifact_output(trial_dir: Path) -> str:
     trial_root = trial_dir.resolve()
     if trial_root != artifact_dir and trial_root not in artifact_dir.parents:
         raise RuntimeError("Harbor AHE debugger artifact escaped the trial")
-    report = artifact_dir / _READONLY_REPORT
+    report = artifact_dir / filename
     if not report.is_file():
-        raise RuntimeError(f"missing AHE debugger report: {_READONLY_REPORT}")
+        raise RuntimeError(f"missing AHE debugger report: {filename}")
     output = report.read_text().strip()
     if not output:
-        raise RuntimeError(f"empty AHE debugger report: {_READONLY_REPORT}")
+        raise RuntimeError(f"empty AHE debugger report: {filename}")
     return output
 
 
-def _uses_miniswe_artifact(agent: object) -> bool:
-    return uses_miniswe_submission(agent)
+def _uses_miniswe_artifact(agent: object, *, use_evolved_agent: bool = False) -> bool:
+    return uses_miniswe_submission(agent) or (use_evolved_agent and is_candidate_miniswe_agent(agent))
 
 
 def _usage(payload: dict[str, Any], wall_s: float) -> dict[str, Any]:
@@ -1214,6 +1461,7 @@ def run_readonly_agent(
     job_name: str,
     timeout_s: float,
     input_files: dict[str, str] | None = None,
+    response_file: str | None = None,
 ) -> AgentRunResult:
     """Run one evidence-only Harbor agent and return its final response."""
     usage: dict[str, Any] = {"usd": 0, "wall_s": 0}
@@ -1225,6 +1473,8 @@ def run_readonly_agent(
             raise ValueError(
                 "agent_pythonpath was removed; add the adapter to the workspace pyproject.toml and uv.lock"
             )
+        effective_agent = effective_harbor_agent(ctx.config)
+        use_evolved = ctx.config.get("use_evolved_agent") is True
         redaction_environment = _redaction_environment(ctx.config)
         harbor, harbor_env = uv_run(ctx.workspace, "harbor")
         harbor_env = _harbor_process_env(ctx.config, harbor_env, workspace=ctx.workspace)
@@ -1241,12 +1491,34 @@ def run_readonly_agent(
                 if Path(name).name != name or name in {".", ".."}:
                     raise ValueError(f"read-only input name must be one relative filename: {name!r}")
                 (inputs / name).write_text(content)
+        if response_file is not None and _uses_miniswe_artifact(effective_agent, use_evolved_agent=use_evolved):
+            if not re.fullmatch(r"[A-Za-z0-9_-]+[.]json", response_file):
+                raise ValueError("expected a JSON response filename")
+            prompt += (
+                f"\nWrite the complete JSON response to {_READONLY_ARTIFACT_SOURCE}/{response_file}. "
+                "Then submit with a standalone Bash call: echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT."
+            )
         prompt_path.write_text(prompt.rstrip() + "\n")
         _write_json(
             output_dir / "instruction-transport.json",
-            _instruction_transport(str(ctx.config.get("agent") or "codex"), prompt_path),
+            _instruction_transport(effective_agent, prompt_path, use_evolved_agent=use_evolved),
         )
-        command = _base_command(harbor, task_root, prompt_path, jobs_root, tasks_dir, job_name, ctx.config)
+        if use_evolved and is_candidate_miniswe_agent(effective_agent):
+            command = _installed_miniswe_config_command(
+                harbor,
+                task_root,
+                prompt_path,
+                jobs_root,
+                tasks_dir,
+                job_name,
+                ctx.config,
+                artifact=None,
+                agent_timeout_s=timeout_s,
+                checkout=checkout,
+                workspace=ctx.workspace,
+            )
+        else:
+            command = _base_command(harbor, task_root, prompt_path, jobs_root, tasks_dir, job_name, ctx.config)
         _write_json(
             output_dir / "command.json",
             [_redact(arg, redaction_environment) for arg in command],
@@ -1263,9 +1535,15 @@ def run_readonly_agent(
         trial_dir, trial = _trial_result(jobs_root / job_name)
         usage = _usage(trial, wall_s)
         _write_json(output_dir / "trial.json", trial)
+        if (
+            response_file
+            and _uses_miniswe_artifact(effective_agent, use_evolved_agent=use_evolved)
+            and _miniswe_exit_status(trial_dir) != "Submitted"
+        ):
+            raise RuntimeError("MiniSWE analysis did not submit its response")
         output = (
-            _readonly_artifact_output(trial_dir)
-            if _uses_miniswe_artifact(ctx.config.get("agent"))
+            _readonly_artifact_output(trial_dir, response_file or _READONLY_REPORT)
+            if _uses_miniswe_artifact(effective_agent, use_evolved_agent=use_evolved)
             else _agent_output(trial_dir).strip()
         )
         if returncode != 0:
@@ -1293,7 +1571,13 @@ def run_readonly_agent(
         ) from exc
 
 
-def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResult:
+def run_agent(
+    checkout: Path,
+    prompt: str,
+    ctx: OperatorContext,
+    *,
+    evidence_packet: str | None = None,
+) -> AgentRunResult:
     """Run an isolated Harbor editing agent and install its candidate bundle."""
     parent_ref = patch_parent_ref(checkout, ctx)
     surface = load_surface_policy(checkout)
@@ -1312,6 +1596,8 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             raise ValueError(
                 "agent_pythonpath was removed; add the adapter to the workspace pyproject.toml and uv.lock"
             )
+        effective_agent = effective_harbor_agent(ctx.config)
+        use_evolved = ctx.config.get("use_evolved_agent") is True
         redaction_environment = _redaction_environment(ctx.config)
         bundle = _prepare_bundle(
             checkout,
@@ -1319,6 +1605,7 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             ctx.config.get("editable_roots", ["target"]),
             surface,
             prompt=prompt,
+            evidence_packet=evidence_packet,
         )
         if (jobs_root / job_name).exists():
             raise RuntimeError(f"Harbor mutate job already exists: {jobs_root / job_name}")
@@ -1333,21 +1620,27 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             "generations' train rollout, trace-analysis, and feedback evidence. Evaluator files, task partitions, "
             "archive records, selection artifacts, and gate/sealed evaluations are intentionally unavailable."
         )
-        prompt_path.write_text(
+        return_contract = (
+            "Runtime evidence edits are discarded; only configured editable roots and the current generation's "
+            "durable artifact directory are imported after the complete workspace artifact passes the surface gate. "
+            "User and prior-generation durable artifacts are read-only from the runner's perspective."
+        )
+        if evidence_packet is not None:
+            evidence_contract = "It contains the candidate and the supplied training-evidence.json only."
+            return_contract = "The runner imports changes to the configured editable roots after the surface check."
+        instruction = (
             prompt.rstrip() + "\n\n# Harbor Runner Contract\n\n"
             f"The disposable experiment workspace is at `{_ARTIFACT_SOURCE}`. {evidence_contract} "
             "Work in that directory normally. "
-            "Edit only paths allowed by the supplied surface rules. Runtime evidence edits are discarded; only "
-            "configured editable roots and the current generation's durable artifact directory are imported after "
-            "the complete workspace artifact passes the surface gate. User and prior-generation durable artifacts "
-            "are read-only from the runner's perspective. "
+            f"Edit only paths allowed by the supplied surface rules. {return_contract} "
             "Before finishing, remove generated virtual environments and caches inside editable roots (for example "
             "target/.venv, __pycache__, .pytest_cache, .ruff_cache, and .mypy_cache); returned editable roots must "
             "contain no symlinks.\n"
         )
+        prompt_path.write_text(instruction)
         _write_json(
             harbor_root / "instruction-transport.json",
-            _instruction_transport(str(ctx.config.get("agent") or "codex"), prompt_path),
+            _instruction_transport(effective_agent, prompt_path, use_evolved_agent=use_evolved),
         )
         command = _build_command(
             harbor,
@@ -1359,6 +1652,7 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             ctx.config,
             ctx.timeout_s,
             checkout=checkout,
+            workspace=ctx.workspace,
         )
         _write_json(
             harbor_root / "command.json",
@@ -1392,7 +1686,7 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             raise RuntimeError(
                 f"Harbor mutate trial failed: {_redact(str(trial.get('exception_info')), redaction_environment)}"
             )
-        if _uses_miniswe_artifact(ctx.config.get("agent")):
+        if _uses_miniswe_artifact(effective_agent, use_evolved_agent=use_evolved):
             exit_status = _miniswe_exit_status(trial_dir)
             if exit_status != "Submitted":
                 raise RuntimeError(
@@ -1408,7 +1702,7 @@ def run_agent(checkout: Path, prompt: str, ctx: OperatorContext) -> AgentRunResu
             bundle,
             parent_ref,
             surface,
-            artifact_workspace=ctx.workspace,
+            artifact_workspace=ctx.workspace if evidence_packet is None else None,
             genid=ctx.genid,
         )
         return AgentRunResult(

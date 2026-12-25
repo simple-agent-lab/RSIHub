@@ -18,8 +18,26 @@ SUPPORTED_RECIPES = {
     "hyperagents",
     "hyperagents_codex",
     "hyperagents_dsh",
+    "meta_harness",
+    "meta_harness_codex",
+    "darwinx",
+    "darwinx_codex",
+    "modular_rsi",
+    "modular_rsi_codex",
+    "rrsi",
+    "rrsi_codex",
 }
-UV_SOURCE_RECIPES = {"aevolve_miniswe", "ahe", "gepa_miniswe", "hill_climb", "hyperagents"}
+UV_SOURCE_RECIPES = {
+    "aevolve_miniswe",
+    "ahe",
+    "gepa_miniswe",
+    "hill_climb",
+    "hyperagents",
+    "meta_harness",
+    "darwinx",
+    "modular_rsi",
+    "rrsi",
+}
 LOCAL_MUTATE_RECIPES = {"hyperagents_dsh"}
 MAIN_RECIPES = SUPPORTED_RECIPES
 TB20_FULL_RECIPES = MAIN_RECIPES - LOCAL_MUTATE_RECIPES
@@ -179,6 +197,27 @@ def test_supported_recipes_use_harbor_and_method_mutate() -> None:
             "record": "hyperagents",
         },
     }
+    for method in ("meta_harness", "darwinx", "modular_rsi"):
+        for suffix in ("", "_codex"):
+            expected_operators[method + suffix] = dict(
+                select="greedy" if method == "modular_rsi" else method,
+                rollout="harbor",
+                analyze=method,
+                mutate=method,
+                validate=method,
+                gate="parent_eligible" if method == "meta_harness" else method,
+                record=method,
+            )
+    for rrsi_rcp in ("rrsi", "rrsi_codex"):
+        expected_operators[rrsi_rcp] = dict(
+            select="rrsi",
+            rollout="harbor",
+            analyze="rrsi",
+            mutate="rrsi",
+            validate="rrsi",
+            gate="rrsi",
+            record="rrsi",
+        )
     for name in SUPPORTED_RECIPES:
         resolved = resolve_builtin_recipe(name)
         config = resolved.config
@@ -231,7 +270,7 @@ def test_supported_recipes_use_harbor_and_method_mutate() -> None:
             assert resolved.operators["mutate"].config["skip_perfect_score"] is True
             assert resolved.operators["validate"].config["criterion"] == "strict"
             assert resolved.operators["validate"].config["incomplete_policy"] == "paired_valid"
-        elif name in {"ahe", "hyperagents"}:
+        elif name in {"ahe", "hyperagents", "rrsi", "meta_harness", "darwinx", "modular_rsi"}:
             assert config["target"]["revision"] == "388da74aad620a384ab47669b17c52133e30e7c3"
             assert mutate["agent"] == (
                 "evolve.integrations.harbor.miniswe_task_file:InstalledMiniSweAgent"
@@ -273,7 +312,13 @@ def test_all_tb20_recipes_share_deterministic_pinned_full_split() -> None:
         assert evaluator["sampling"] == "static"
         assert evaluator["tasks_per_round"] == 19
         assert evaluator["anchor"] == {"final": True, "every_rounds": 0}
-        assert evaluator["repetitions"] == 1
+        assert evaluator["repetitions"] == (
+            5
+            if name in {"darwinx", "darwinx_codex"}
+            else 2
+            if name in {"rrsi", "rrsi_codex", "meta_harness", "meta_harness_codex", "modular_rsi", "modular_rsi_codex"}
+            else 1
+        )
         assert "k" not in evaluator
         assert _operator_config(name, "mutate")["expose_gate_data"] is False
 
@@ -340,7 +385,16 @@ def test_all_explicit_recipe_retry_and_multiplier_values_are_one() -> None:
 
 def test_miniswe_targets_and_mutators_use_the_benchmark_models() -> None:
     expected_model = "openai/gpt-5.4-2026-03-05"
-    for name in ("aevolve_miniswe", "ahe", "gepa_miniswe", "hill_climb"):
+    for name in (
+        "aevolve_miniswe",
+        "ahe",
+        "gepa_miniswe",
+        "hill_climb",
+        "rrsi",
+        "meta_harness",
+        "darwinx",
+        "modular_rsi",
+    ):
         config = _parsed_config(name)
         mutate = _operator_config(name, "mutate")
         assert mutate["model"] == "gpt-5.4"

@@ -40,7 +40,20 @@ DIAGNOSTIC_KEYS = {
 
 @pytest.mark.parametrize(
     ("recipe", "external_seed"),
-    [("aevolve", False), ("ahe", True), ("gepa", False), ("hyperagents", True)],
+    [
+        ("aevolve", False),
+        ("ahe", True),
+        ("gepa", False),
+        ("hyperagents", True),
+        ("meta_harness", True),
+        ("meta_harness_codex", False),
+        ("darwinx", True),
+        ("darwinx_codex", False),
+        ("modular_rsi", True),
+        ("modular_rsi_codex", False),
+        ("rrsi", True),
+        ("rrsi_codex", False),
+    ],
 )
 def test_partner_recipes_share_receipt_feedback_sdk_and_report_diagnostics(
     tmp_path: Path,

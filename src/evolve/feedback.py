@@ -68,23 +68,25 @@ def _generation_diff_text(workspace: Path, row: Row) -> str:
     genid = str(row.get("genid") or "")
     parent = row.get("parent")
     tag = row.get("tag")
-    if parent is not None and tag:
+    if parent is not None and tag and tag_exists(workspace, f"gen/{parent}"):
         try:
-            if tag_exists(workspace, str(tag)) and tag_exists(workspace, f"gen/{parent}"):
+            if tag_exists(workspace, str(tag)):
                 diff = git_stdout(workspace, "diff", f"gen/{parent}", str(tag))
                 if diff:
                     return diff + ("" if diff.endswith("\n") else "\n")
         except Exception:
             pass
     if genid and _SAFE_GENID.fullmatch(genid):
-        patch_path = workspace / "runs" / f"gen-{genid}" / "mutate" / "patch.diff"
-        if patch_path.is_file() and not patch_path.is_symlink():
-            try:
-                text = patch_path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                return ""
-            if text:
-                return text + ("" if text.endswith("\n") else "\n")
+        mutate_dir = workspace / "runs" / f"gen-{genid}" / "mutate"
+        for fname in ("candidate.patch", "patch.diff"):
+            patch_path = mutate_dir / fname
+            if patch_path.is_file() and not patch_path.is_symlink():
+                try:
+                    text = patch_path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if text:
+                    return text + ("" if text.endswith("\n") else "\n")
     return ""
 
 
