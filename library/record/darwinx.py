@@ -16,15 +16,17 @@ class DarwinXRecord(RecordOperator):
         if not rates or not report or child.get("status") != "complete":
             return RecordResult(fields={"note": "No measured DarwinX branch"})
         plan = read(root / "select/darwinx.json")
-        screen = report["screen"]
+        metric = report.get("probe", report["screen"])
+        if "probe" in report:
+            rates = {**rates, **report["probe_rates"]}
         evidence = read(root / "analyze/evidence.json")
         lesson = {
             "genid": ctx.genid,
             "parent": ctx.parent,
             "donor": plan["donor"],
-            "worked": screen["gained"],
-            "regressed": screen["lost"],
-            "kind": screen["kind"],
+            "worked": metric["gained"],
+            "regressed": metric["lost"],
+            "kind": metric["kind"],
             "themes": evidence["themes"],
             "focus": evidence["focus"],
             "cluster": evidence["cluster"],
@@ -36,12 +38,12 @@ class DarwinXRecord(RecordOperator):
             "parent": ctx.parent,
             "lesson": lesson,
             "rates": rates,
-            "lineage_gain": plan["lineage_gain"] + screen["gain"],
+            "lineage_gain": plan["lineage_gain"] + metric["gain"],
             "confirmed": child.get("valid_parent") is True and report["confirmed"],
             "measured": child.get("selection_eligible") is True,
         }
         save(root / "record/node.json", node)
-        return RecordResult(fields={"darwinx": node, "note": f"DarwinX {screen['kind']}, steering={node['confirmed']}"})
+        return RecordResult(fields={"darwinx": node, "note": f"DarwinX {metric['kind']}, steering={node['confirmed']}"})
 
 
 if __name__ == "__main__":

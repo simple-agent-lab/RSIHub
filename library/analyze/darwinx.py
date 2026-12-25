@@ -5,7 +5,7 @@ import subprocess
 from evolve.frozen import sdk
 from evolve.frozen.config import Config
 from evolve.frozen.interfaces import AnalyzeOperator, AnalyzeResult
-from library._methods_shared.darwinx import population, signals, solved, theme
+from library._methods_shared.darwinx import population, protected_baseline, signals, solved, theme
 from library._methods_shared.harness_search.edit import review
 from library._methods_shared.harness_search.trials import read, save, training_batch
 
@@ -68,7 +68,7 @@ class DarwinXAnalyze(AnalyzeOperator):
         if ctx.genid == "1":
             save(root / "seed.json", before)
         memory = [n["lesson"] for n in population(ctx.workspace)]
-        preserve = solved(before) | solved(plan["donor_rates"] or {})
+        preserve = solved(protected_baseline(before, plan)) | solved(plan["donor_rates"] or {})
         files = ["feedback.md", "evidence.json"]
         if plan["donor"]:
             donor = f"gen/{plan['donor']}"

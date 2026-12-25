@@ -757,9 +757,11 @@ def test_harbor_rollout_passes_optional_n_attempts_to_harbor_command(
             "0",
             None,
             1,
-            {"budget_tasks": 2, "n_attempts": 3},
+            {"budget_tasks": 2, "n_attempts": 3, "n_concurrent": 4},
             random.Random(0),
         ),
     )
     idx = captured_cmd.index("--n-attempts")
     assert captured_cmd[idx + 1] == "3"
+    assert captured_cmd[captured_cmd.index("-n") + 1] == "4"
+    assert captured_cmd[captured_cmd.index("--n-tasks") + 1] == "2"

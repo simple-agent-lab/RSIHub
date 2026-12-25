@@ -167,9 +167,9 @@ def _tokens_from_replay_envelope(payload: Mapping[str, Any]) -> float | None:
         return None
     inp = agent_result.get("n_input_tokens")
     out = agent_result.get("n_output_tokens")
-    n_in = float(inp) if isinstance(inp, (int, float)) and not isinstance(inp, bool) else 0.0
-    n_out = float(out) if isinstance(out, (int, float)) and not isinstance(out, bool) else 0.0
-    total = n_in + n_out
+    if any(type(n) not in (int, float) or not math.isfinite(n) or n < 0 for n in (inp, out)):
+        return None
+    total = float(inp + out)
     return total if total > 0 else None
 
 
@@ -201,8 +201,9 @@ def _tokens_from_artifact_index(workspace: Path, index_path: Path, digest: objec
         if replay.get("exception_info"):
             continue
         tokens = _tokens_from_replay_envelope(replay)
-        if tokens is not None:
-            samples.append(tokens)
+        if tokens is None:
+            return None
+        samples.append(tokens)
     return st.mean(samples) if samples else None
 
 

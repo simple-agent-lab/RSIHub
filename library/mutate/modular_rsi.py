@@ -2,16 +2,12 @@
 
 import json
 import subprocess
-import tempfile
-from contextlib import contextmanager
 from dataclasses import replace
-from pathlib import Path
 
 from evolve.frozen import sdk
 from evolve.frozen.config import integer, number
 from evolve.frozen.interfaces import MutateOperator
-from evolve.git import add_worktree, remove_worktree
-from library._methods_shared.harness_search.edit import finish, patch_for, review
+from library._methods_shared.harness_search.edit import finish, parent_worktree, patch_for, review
 from library._methods_shared.harness_search.trials import execution_failed, read, replay, save, training_batch
 from library._methods_shared.modular_rsi import MODULES
 from library._methods_shared.modular_rsi.scope import compose, extract, ownership, refine
@@ -31,20 +27,9 @@ CONFIG = WORKSPACE_CONFIG.extend(
 )
 
 
-@contextmanager
-def isolated(checkout, ctx):
-    with tempfile.TemporaryDirectory(prefix="module-") as tmp:
-        branch = Path(tmp) / "checkout"
-        add_worktree(checkout, branch, f"gen/{ctx.parent}")
-        try:
-            yield branch
-        finally:
-            remove_worktree(checkout, branch)
-
-
 def screen(checkout, ctx, root, changes, tasks, usages):
     """Reconstruct edits, review the actual diff, and check execution on sampled Train tasks."""
-    with isolated(checkout, ctx) as branch:
+    with parent_worktree(checkout, ctx) as branch:
         compose(branch, changes)
         patch = patch_for(branch, ctx)
         if not patch.changed_paths or not patch.surface_report["ok"]:
@@ -80,7 +65,7 @@ def edit_module(checkout, ctx, root, module, proposals, usages):
     ]
     evidence = {"module": module, "scope": scope, "proposals": proposals, "history": history}
     save(root / "input.json", evidence)
-    with isolated(checkout, ctx) as branch:
+    with parent_worktree(checkout, ctx) as branch:
         config = {**ctx.config, "jobs_dir": str(root / "editor-jobs")}
         agent_ctx = replace(ctx, checkout=branch, run_dir=root, config=config, genid=f"{ctx.genid}-{module}")
         result = harbor.run_agent(
@@ -102,6 +87,33 @@ No other edits. Leave the parent unchanged if evidence is insufficient.""",
         for args in (["diff", "--name-only", "-z", "HEAD"], ["ls-files", "-z", "--others", "--exclude-standard"]):
             paths.extend(filter(None, subprocess.check_output(["git", *args], cwd=branch, text=True).split("\0")))
         return extract(checkout, branch, module, paths)
+
+
+def integrate(checkout, ctx, root, accepted, tasks, usages):
+    """A rejected composition must never reach the candidate checkout."""
+    try:
+        diff, trials = screen(checkout, ctx, root / "combined", accepted, tasks, usages)
+        decision = review(
+            checkout,
+            ctx,
+            root / "run-in",
+            "modular-integrate",
+            """Inspect the combined diff and integrated execution traces. Look for duplicated routines,
+interaction conflicts and unnecessary steps. Preserve compatible modules. Retire conflicting updates or
+merge redundant policies under existing function names. No new capabilities. Return
+{"reason":"evidence","retire":["module to drop"],"refine":{"module":{"functions":[...]}}}.
+An empty retire list and empty refine object retain all updates.""",
+            {"changes": accepted, "diff": diff, "trials": trials},
+            ctx.config["review_timeout_s"],
+        )
+        usages.append(read(root / "run-in/usage.json"))
+        revised = refine(accepted, decision)
+        if revised and revised != accepted:
+            diff, _ = screen(checkout, ctx, root / "refined", revised, tasks, usages)
+        return revised, diff
+    except (ValueError, SyntaxError) as exc:
+        save(root / "integration-rejection.json", {"reason": str(exc)})
+        return [], ""
 
 
 class ModularRSIMutate(MutateOperator):
@@ -128,25 +140,7 @@ class ModularRSIMutate(MutateOperator):
             outcomes[module] = {"accepted": True, "change": update}
         save(root / "modules.json", outcomes)
         if len(accepted) > 1:
-            diff, trials = screen(checkout, ctx, root / "combined", accepted, tasks, usages)
-            decision = review(
-                checkout,
-                ctx,
-                root / "run-in",
-                "modular-integrate",
-                """Inspect the combined diff and integrated execution traces. Look for duplicated routines,
-interaction conflicts and unnecessary steps. Preserve compatible modules. Retire conflicting updates or
-merge redundant policies under existing function names. No new capabilities. Return
-{"reason":"evidence","retire":["module to drop"],"refine":{"module":{"functions":[...]}}}.
-An empty retire list and empty refine object retain all updates.""",
-                {"changes": accepted, "diff": diff, "trials": trials},
-                ctx.config["review_timeout_s"],
-            )
-            usages.append(read(root / "run-in/usage.json"))
-            revised = refine(accepted, decision)
-            if revised and revised != accepted:
-                diff, _ = screen(checkout, ctx, root / "refined", revised, tasks, usages)
-            accepted = revised
+            accepted, diff = integrate(checkout, ctx, root, accepted, tasks, usages)
         save(root / "integrated.json", accepted)
         if accepted:
             subprocess.run(

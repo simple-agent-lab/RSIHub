@@ -3,7 +3,7 @@
 from evolve.frozen import sdk
 from evolve.frozen.config import Config, integer, number
 from evolve.frozen.interfaces import ValidateOperator, ValidateResult
-from library._methods_shared.darwinx import compare
+from library._methods_shared.darwinx import compare, protected_baseline
 from library._methods_shared.harness_search.edit import review
 from library._methods_shared.harness_search.trials import paired_train, read, replay, save
 
@@ -60,9 +60,10 @@ class DarwinXValidate(ValidateOperator):
         before, after, cases = paired_train(checkout, ctx)
         if not after:
             return ValidateResult(False, "Incomplete Train batch", ["validate/train.json"])
+        before = protected_baseline(before, plan)
         donor = plan["donor_rates"]
         screen = compare(before, after, budget, donor)
-        report = {"screen": screen, "confirmed": False}
+        report = {"baseline": before, "screen": screen, "confirmed": False}
         if screen["eligible"]:
             initial = verdict(checkout, ctx, "promote", before, after, cases, screen)
             report["promote"] = initial

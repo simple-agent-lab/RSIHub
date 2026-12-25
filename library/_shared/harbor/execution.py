@@ -196,7 +196,7 @@ def _batch_command(
         "--jobs-dir",
         str(jobs_dir),
         "-n",
-        str(min(n_concurrent, budget_tasks)),
+        str(n_concurrent),
         "--n-tasks",
         str(budget_tasks),
     ]
