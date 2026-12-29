@@ -66,3 +66,19 @@ def test_status_exposes_latest_failure_stage(tmp_path: Path) -> None:
     assert "latest.genid: 1" in status
     assert "latest.status: operator_failed" in status
     assert "latest.failure_stage: rollout" in status
+
+
+def test_status_orders_fanout_generations_and_children_numerically(tmp_path: Path) -> None:
+    workspace, _ = init_workspace(tmp_path)
+    append_event(
+        workspace,
+        workspace.name,
+        {"genid": "10-10", "status": "operator_failed", "failure_stage": "mutate"},
+    )
+    for genid in ("9-11", "10-9", "8"):
+        append_event(workspace, workspace.name, {"genid": genid, "status": "complete"})
+
+    fields = dict(line.split(": ", 1) for line in format_status(workspace).splitlines())
+    assert fields["latest.genid"] == "10-10"
+    assert fields["latest.status"] == "operator_failed"
+    assert fields["latest.failure_stage"] == "mutate"

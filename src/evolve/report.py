@@ -11,7 +11,13 @@ from typing import Any
 from .archive import RECEIPT_CERTIFIED_FIELD
 from .evaluation.diagnostics import DiagnosticsValidationError, validate_evaluation_diagnostics_payload
 from .frozen.interfaces import ArchiveView
-from .population import fixed_evaluation_identity, is_parent_record, looks_mechanism_written, tag_matches_candidate
+from .population import (
+    fixed_evaluation_identity,
+    generation_number,
+    is_parent_record,
+    looks_mechanism_written,
+    tag_matches_candidate,
+)
 
 
 def materialize_best_ever(workspace: Path) -> dict[str, Any] | None:
@@ -51,9 +57,12 @@ def format_status(workspace: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _generation_key(value: object) -> tuple[int, int | str]:
+def _generation_key(value: object) -> tuple[int, int, str]:
     text = str(value or "")
-    return (1, int(text)) if text.isdigit() else (0, text)
+    generation = generation_number(text)
+    if generation is None:
+        return (-1, 0, text)
+    return (generation, int(text.partition("-")[2] or 0), text)
 
 
 def format_report(workspace: Path) -> str:
