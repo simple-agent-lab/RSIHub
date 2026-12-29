@@ -28,7 +28,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `integrations/harbor/_time_budget.py` | 125 | resolve declared Harbor agent limits and publish elapsed-time evidence without changing enforcement |
 | `agent_optimizer.py` | 175 | immutable research-method bundles and exact per-attempt loading inputs |
 | `agent_research.py` | 125 | continuous research lifecycle, adoption, and no-effect rejection feedback |
-| `agent_queue.py` | 275 | durable deferred handoff, model-free progression, and certified-best budget closure |
+| `agent_queue.py` | 275 | durable deferred handoff and receipt recovery across pauses and finishes, model-free progression, and certified-best budget closure |
 | `agent_handoff.py` | 200 | durable isolated import journal, directory identity checks, roll-forward recovery and queue handoff |
 | `agent_isolation.py` | 225 | public controller views, untrusted file handoffs and typed host requests for isolated continuous sessions |
 | `agent_launcher.py` | 425 | resumable outer-controller process ownership, usage metering, global budget status, and retained logs |
