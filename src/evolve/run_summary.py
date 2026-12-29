@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .archive import RECEIPT_CERTIFIED_FIELD, archive_path, merged_rows, verify_integrity
+from .archive import RECEIPT_CERTIFIED_FIELD, RECORD_ATTEMPT_FIELD, archive_path, merged_rows, verify_integrity
 from .config import generation_fan_out, load_config
 from .git import git
 from .population import generation_number, tag_matches_candidate
@@ -110,6 +110,9 @@ def build_run_summary(workspace: Path, *, through: int) -> dict[str, Any]:
             genid = str(row.get("genid") or "?")
             status = str(row.get("status") or "pending")
             before = len(findings)
+            # A successful retry stamps the row but retains the earlier record error.
+            if generation > 0 and "record_error" in row and row.get(RECORD_ATTEMPT_FIELD) is not True:
+                findings.append(f"gen/{genid}: record failed and has not recovered")
             if status == "complete":
                 findings.extend(_evaluated_generation(workspace, row))
                 if generation == 0 and (row.get("valid_parent") is not True or row.get("verdict") != "keep"):
