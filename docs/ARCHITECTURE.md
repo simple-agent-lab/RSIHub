@@ -78,8 +78,8 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `preflight/models.py` | 150 | typed checks, failure categories, and atomic receipt serialization |
 | `preflight/prospective.py` | 225 | pre-init checklist mirroring init refusals without writing |
 | `preflight/runner.py` | 350 | ordered validation, typed domain-error mapping, redaction, and model-smoke delegation |
-| `report.py` | 250 | status/report rendering, best-ever recomputation, claim checklist, and certified evidence coverage |
-| `run_summary.py` | 200 | recipe- and fan-out-aware terminal-state assessment and machine-readable run assertion receipts |
+| `report.py` | 250 | show the latest generation and child in `status`, recompute the best candidate, and report certified evidence |
+| `run_summary.py` | 200 | check required stages across requested generations and children for `run` and `assert-run` and write the run summary |
 | `runtime/__init__.py` | 25 | stable process and evaluation-attempt runtime facade |
 | `runtime/process.py` | 250 | generated-workspace owned-process and evaluation-attempt helpers |
 | `runtime/model_bridge.py` | 175 | container-local HTTP client bridge to the metered file transport without provider credentials |

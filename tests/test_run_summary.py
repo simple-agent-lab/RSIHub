@@ -5,8 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import init_workspace, run_evolve, smoke_env
 
 import evolve.run_summary as run_summary
+from evolve.archive import RECORD_ATTEMPT_FIELD, rows_by_genid
 
 
 def _config(*, validate: bool = False, target_score=None, children_per_gen: int = 1) -> dict:
@@ -70,6 +72,30 @@ def test_run_summary_rejects_non_success_terminal_status(
 
     assert summary["status"] == "failed"
     assert f"terminal status {status!r}" in summary["findings"][0]
+
+
+def test_run_summary_fails_until_record_succeeds_on_resume(tmp_path: Path) -> None:
+    workspace, home = init_workspace(tmp_path)
+    env = smoke_env(home)
+    # Block the record output without affecting evaluation or the gate decision.
+    fields = workspace / "runs/gen-1/record/fields.json"
+    fields.mkdir(parents=True)
+    args = ("run", str(workspace), "--max-generations", "1")
+    first = run_evolve(*args, env=env)
+    row = rows_by_genid(workspace)["1"]
+    assert row["status"] == "complete" and row["valid_parent"] is True
+    assert "record_error" in row and not row.get(RECORD_ATTEMPT_FIELD)
+    assert first.returncode != 0
+    with pytest.raises(RuntimeError, match="gen/1: record"):
+        run_summary.assert_run_success(workspace, through=1)
+
+    fields.rmdir()
+    resumed = run_evolve(*args, "--resume", env=env)
+    assert resumed.returncode == 0, resumed.stderr
+    recovered = rows_by_genid(workspace)["1"]
+    assert recovered["record_error"] == row["record_error"]
+    assert recovered[RECORD_ATTEMPT_FIELD] is True
+    assert run_summary.assert_run_success(workspace, through=1)["status"] == "passed"
 
 
 def test_run_summary_requires_every_fanout_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
