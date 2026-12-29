@@ -63,7 +63,7 @@ def _defer_action_locked(workspace: Path, action: AgentAction, *, validate_only:
     return receipt
 
 
-def drain_action(workspace: Path) -> bool:
+def drain_action(workspace: Path, *, replay_only: bool = False) -> bool:
     """Replay completed action receipts if a crash preceded queue acknowledgment."""
     from .agent_handoff import recover_handoff
 
@@ -79,6 +79,8 @@ def drain_action(workspace: Path) -> bool:
         e.get("action_id") == action.action_id and e.get("phase") == "completed"
         for e in _read_events(workspace / SESSION_DIR / "actions.jsonl")
     )
+    if replay_only and not replayed:
+        return False
     result = execute_action(workspace, action)
     if result.get("phase") != "completed":
         raise RuntimeError("deferred action failed; inspect its durable receipt before recovery")
@@ -179,6 +181,9 @@ def drive_controller(workspace: Path, config: ControllerConfig) -> dict[str, Any
                         drain_action(workspace)
                         continue
                 if state["status"] in {"paused", "finished"}:
+                    # The transition can be durable before its queue acknowledgment.
+                    if drain_action(workspace, replay_only=True):
+                        continue
                     result = {
                         "status": state["status"],
                         "research": state["research"],

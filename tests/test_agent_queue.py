@@ -37,6 +37,44 @@ def test_crash_after_action_before_ack_does_not_repeat(tmp_path: Path) -> None:
     assert events.read_bytes() == before
 
 
+@pytest.mark.parametrize(("kind", "status"), [("pause_research", "paused"), ("finish_research", "finished")])
+def test_controller_acknowledges_completed_transition_after_crash(tmp_path: Path, kind: str, status: str) -> None:
+    w = _session(tmp_path)
+    payload = {"id": "stop", "type": kind, "reason": "checkpoint"}
+    if kind == "pause_research":
+        payload["resume_condition"] = "new evidence"
+    action = parse_action(payload)
+    defer_action(w, action)
+    completed = execute_action(w, action)
+    root = w / "runs/agent-driven"
+    before = (root / "actions.jsonl").read_bytes()
+
+    result = drive_controller(w, ControllerConfig(sys.executable, (), ControllerLimits(1)))
+    assert result["status"] == status
+    assert not result["health"]["unresolved"]
+    assert result["health"]["incident_count"] == 1
+    assert resume_controller(w) == result
+    receipt = json.loads((root / "deferred-action.json").read_text())
+    assert receipt["status"] == "completed"
+    assert receipt["result"] == completed
+    assert (root / "actions.jsonl").read_bytes() == before
+    assert not (root / "controller/attempts.jsonl").exists()
+    if status == "paused":
+        defer_action(w, parse_action({"id": "go", "type": "resume_research", "reason": "ready"}))
+
+
+def test_paused_controller_leaves_unstarted_work_queued(tmp_path: Path) -> None:
+    w = _session(tmp_path)
+    queued = defer_action(w, observe("waiting"))
+    execute_action(
+        w, parse_action({"id": "stop", "type": "pause_research", "reason": "wait", "resume_condition": "go"})
+    )
+
+    result = drive_controller(w, ControllerConfig(sys.executable, (), ControllerLimits(1)))
+    assert result["status"] == "paused"
+    assert json.loads((w / "runs/agent-driven/deferred-action.json").read_text()) == queued
+
+
 def test_two_handoffs_progress_without_model_polling(tmp_path: Path) -> None:
     w = _session(tmp_path)
     script = tmp_path / "decide.py"
