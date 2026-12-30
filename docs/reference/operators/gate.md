@@ -10,8 +10,10 @@ No. During agent research, a child can enter the parent population and
 later lose to another candidate. Even `publish_best` leaves the sealed
 split untouched. After `finish_research`, a separate
 [`seal-research` step](../operators.md#continuous-outer-agent-research)
-compares the initial baseline with the selected final candidate. It requires
-`--confirm` because evaluation costs fall outside the research action
+evaluates the initial baseline and the selected final candidate on the sealed
+split. Compare their scores in the evaluation records. For a reused result,
+the command reports `already complete` without repeating the score.
+It requires `--confirm` because evaluation costs fall outside the research action
 budget. With no sealed cohort, it reports `sealed: not_configured`.
 
 For the distinction between selection during search and evidence for
