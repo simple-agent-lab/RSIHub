@@ -59,10 +59,15 @@ def format_status(workspace: Path) -> str:
 
 def _generation_key(value: object) -> tuple[int, int, str]:
     text = str(value or "")
-    generation = generation_number(text)
-    if generation is None:
-        return (-1, 0, text)
-    return (generation, int(text.partition("-")[2] or 0), text)
+    fallback = (-1, 0, text)
+    try:
+        generation = generation_number(text)
+        if generation is None:
+            return fallback
+        return (generation, int(text.partition("-")[2] or 0), text)
+    except ValueError:
+        # Some digits pass isdigit() but cannot be parsed by int().
+        return fallback
 
 
 def format_report(workspace: Path) -> str:

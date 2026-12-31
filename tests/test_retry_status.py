@@ -82,3 +82,13 @@ def test_status_orders_fanout_generations_and_children_numerically(tmp_path: Pat
     assert fields["latest.genid"] == "10-10"
     assert fields["latest.status"] == "operator_failed"
     assert fields["latest.failure_stage"] == "mutate"
+
+
+def test_status_counts_unparseable_child_ids_but_prefers_numeric_ids(tmp_path: Path) -> None:
+    workspace, _ = init_workspace(tmp_path)
+    append_event(workspace, workspace.name, {"genid": "0", "status": "complete"})
+    append_event(workspace, workspace.name, {"genid": "1-²", "status": "no_proposal"})
+
+    fields = dict(line.split(": ", 1) for line in format_status(workspace).splitlines())
+    assert fields["status.no_proposal"] == "1"
+    assert fields["latest.genid"] == "0"
